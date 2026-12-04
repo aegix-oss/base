@@ -1,0 +1,51 @@
+function(add_base_test name source timeout)
+  add_executable(${name}_test
+    ${source}_test.cc
+  )
+  target_link_libraries(${name}_test
+    PRIVATE
+      base::base
+  )
+  set_target_properties(${name}_test PROPERTIES FOLDER "base/tests")
+  add_test(NAME ${name} COMMAND ${name}_test)
+  set_tests_properties(${name} PROPERTIES TIMEOUT ${timeout})
+endfunction()
+
+foreach(name IN ITEMS
+    buffer_pool
+    byte_io
+    dispatch_completions
+    event_loop
+    execution
+    native_queue
+    socket_event_loop
+    task_storage
+    time_delta
+)
+  add_base_test(base_${name} ${name} 30)
+endforeach()
+add_base_test(base_task_stability task_stability 60)
+add_test(NAME base_clock_sync COMMAND base_event_loop_test sync)
+set_tests_properties(base_clock_sync PROPERTIES TIMEOUT 30)
+
+if(WIN32)
+  add_base_test(base_iocp_wait iocp_wait 30)
+  foreach(name IN ITEMS
+      event_loop
+      task_stability
+      task_storage
+      execution
+      socket_event_loop
+      wfmo_wait
+  )
+    add_base_test(base_wfmo_${name} ${name} 60)
+    target_compile_definitions(base_wfmo_${name}_test
+      PRIVATE
+        BASE_TEST_WFMO=1
+    )
+  endforeach()
+  add_test(NAME base_wfmo_clock_sync COMMAND base_wfmo_event_loop_test sync)
+  set_tests_properties(base_wfmo_clock_sync PROPERTIES TIMEOUT 30)
+elseif(APPLE)
+  add_base_test(base_kqueue_wait kqueue_wait 30)
+endif()

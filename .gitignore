@@ -1,0 +1,36 @@
+# IDE and editor files
+.vs/
+.vscode/
+.claude/
+.cursor/
+.cache/
+*.suo
+*.user
+*.sln.docstates
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]
+
+# Certificates (generated locally)
+*.pem
+
+# Logs
+*.log
+server_log.txt
+
+# build
+build*/
+compile_commands.json
+toolchains/
+
+# third_party
+third_party/vcpkg/
+third_party/vcpkg-win64/
+third_party/vcpkg-android64/
+
+# shim
+shim-xrouter/lib/
+
+tmp/
+FlameGraph/

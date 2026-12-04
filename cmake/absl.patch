@@ -1,0 +1,327 @@
+diff --git a/absl/container/internal/btree_container.h b/absl/container/internal/btree_container.h
+index 21f00ae4..956106c9 100644
+--- a/absl/container/internal/btree_container.h
++++ b/absl/container/internal/btree_container.h
+@@ -464,6 +464,16 @@ class btree_map_container : public btree_set_container<Tree> {
+   //
+   // TODO(b/402804213): Remove these traits and simplify the overloads whenever
+   // we have a better mechanism available to handle lifetime analysis.
++  // GCC 8 has known ICEs when instantiating these lifetime-bound SFINAE
++  // overloads. Disable the lifetime-bound variants on that compiler family.
++#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9
++  template <class K, bool Value, typename = void>
++  using LifetimeBoundK =
++      std::conditional_t<Value, std::false_type, std::true_type>;
++  template <class M, bool Value, typename = void>
++  using LifetimeBoundV =
++      std::conditional_t<Value, std::false_type, std::true_type>;
++#else
+   template <class K, bool Value, typename = void>
+   using LifetimeBoundK =
+       HasValue<Value, type_traits_internal::IsLifetimeBoundAssignment<
+@@ -472,6 +482,7 @@ class btree_map_container : public btree_set_container<Tree> {
+   using LifetimeBoundV =
+       HasValue<Value, type_traits_internal::IsLifetimeBoundAssignment<
+                           typename Tree::params_type::mapped_type, M>>;
++#endif
+   template <class K, bool KValue, class M, bool MValue, typename... Dummy>
+   using LifetimeBoundKV =
+       absl::conjunction<LifetimeBoundK<K, KValue, absl::void_t<Dummy...>>,
+@@ -518,6 +529,26 @@ class btree_map_container : public btree_set_container<Tree> {
+   // Insertion routines.
+   // Note: the nullptr template arguments and extra `const M&` overloads allow
+   // for supporting bitfield arguments.
++#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, const &, const &,
++                  false, false);
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, const &, &&, false,
++                  false);
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, &&, const &, false,
++                  false);
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, &&, &&, false,
++                  false);
++
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_hint_impl, const &,
++                  const &, false, false,
++                  const_iterator(hint) ABSL_INTERNAL_COMMA);
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_hint_impl, const &, &&,
++                  false, false, const_iterator(hint) ABSL_INTERNAL_COMMA);
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_hint_impl, &&, const &,
++                  false, false, const_iterator(hint) ABSL_INTERNAL_COMMA);
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_hint_impl, &&, &&, false,
++                  false, const_iterator(hint) ABSL_INTERNAL_COMMA);
++#else
+   ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, const &, const &,
+                   false, false);
+   ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, const &, const &,
+@@ -590,6 +621,7 @@ class btree_map_container : public btree_set_container<Tree> {
+                   false, const_iterator(hint) ABSL_INTERNAL_COMMA);
+   ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_hint_impl, &&, &&, true,
+                   true, const_iterator(hint) ABSL_INTERNAL_COMMA);
++#endif
+ #undef ABSL_INTERNAL_X
+ 
+ #define ABSL_INTERNAL_X(Func, Callee, KQual, KValue, ...)                      \
+@@ -598,10 +630,10 @@ class btree_map_container : public btree_set_container<Tree> {
+       ABSL_INTERNAL_IF_##KValue(                                               \
+           class... Args,                                                       \
+           int = (EnableIf<                                                     \
+-                 LifetimeBoundK<K, KValue, IfRRef<int KQual>::AddPtr<K>>>())), \
++                 LifetimeBoundK<K, KValue, absl::void_t<>>>())),               \
+       ABSL_INTERNAL_IF_##KValue(                                               \
+-          decltype(EnableIf<LifetimeBoundK<                                    \
+-                       K, KValue, IfRRef<int KQual>::AddPtr<K>>>()) = 0,       \
++          decltype(EnableIf<                                                   \
++              LifetimeBoundK<K, KValue, absl::void_t<>>>()) = 0,               \
+           class... Args),                                                      \
+       std::enable_if_t<!std::is_convertible<K, const_iterator>::value, int> =  \
+           0>                                                                   \
+@@ -614,6 +646,14 @@ class btree_map_container : public btree_set_container<Tree> {
+         std::forward<decltype(args)>(args)...);                                \
+   }                                                                            \
+   friend struct std::enable_if<false> /* just to force a semicolon */
++#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9
++  ABSL_INTERNAL_X(try_emplace, try_emplace_impl, const &, false);
++  ABSL_INTERNAL_X(try_emplace, try_emplace_impl, &&, false);
++  ABSL_INTERNAL_X(try_emplace, try_emplace_hint_impl, const &, false,
++                  const_iterator(hint) ABSL_INTERNAL_COMMA);
++  ABSL_INTERNAL_X(try_emplace, try_emplace_hint_impl, &&, false,
++                  const_iterator(hint) ABSL_INTERNAL_COMMA);
++#else
+   ABSL_INTERNAL_X(try_emplace, try_emplace_impl, const &, false);
+   ABSL_INTERNAL_X(try_emplace, try_emplace_impl, const &, true);
+   ABSL_INTERNAL_X(try_emplace, try_emplace_impl, &&, false);
+@@ -626,27 +666,32 @@ class btree_map_container : public btree_set_container<Tree> {
+                   const_iterator(hint) ABSL_INTERNAL_COMMA);
+   ABSL_INTERNAL_X(try_emplace, try_emplace_hint_impl, &&, true,
+                   const_iterator(hint) ABSL_INTERNAL_COMMA);
++#endif
+ #undef ABSL_INTERNAL_X
+ 
+   template <class K = key_type, int = EnableIf<LifetimeBoundK<K, false>>()>
+   mapped_type &operator[](const key_arg<K> &k) ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return try_emplace(k).first->second;
+   }
++#if !(defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9)
+   template <class K = key_type, int &..., EnableIf<LifetimeBoundK<K, true>> = 0>
+   mapped_type &operator[](
+       const key_arg<K> &k ABSL_INTERNAL_ATTRIBUTE_CAPTURED_BY(this))
+       ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return this->template operator[]<K, 0>(k);
+   }
++#endif
+   template <class K = key_type, int = EnableIf<LifetimeBoundK<K, false>>()>
+   mapped_type &operator[](key_arg<K> &&k) ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return try_emplace(std::forward<K>(k)).first->second;
+   }
++#if !(defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9)
+   template <class K = key_type, int &..., EnableIf<LifetimeBoundK<K, true>> = 0>
+   mapped_type &operator[](key_arg<K> &&k ABSL_INTERNAL_ATTRIBUTE_CAPTURED_BY(
+       this)) ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return this->template operator[]<K, 0>(std::forward<K>(k));
+   }
++#endif
+ 
+   template <typename K = key_type>
+   mapped_type &at(const key_arg<K> &key) ABSL_ATTRIBUTE_LIFETIME_BOUND {
+diff --git a/absl/container/internal/raw_hash_map.h b/absl/container/internal/raw_hash_map.h
+index b42a4f22..3530a549 100644
+--- a/absl/container/internal/raw_hash_map.h
++++ b/absl/container/internal/raw_hash_map.h
+@@ -60,6 +60,16 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+   //
+   // TODO(b/402804213): Remove these traits and simplify the overloads whenever
+   // we have a better mechanism available to handle lifetime analysis.
++  // GCC 8 has known ICEs when instantiating these lifetime-bound SFINAE
++  // overloads. Disable the lifetime-bound variants on that compiler family.
++#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9
++  template <class K, bool Value, typename = void>
++  using LifetimeBoundK =
++      std::conditional_t<Value, std::false_type, std::true_type>;
++  template <class V, bool Value, typename = void>
++  using LifetimeBoundV =
++      std::conditional_t<Value, std::false_type, std::true_type>;
++#else
+   template <class K, bool Value, typename = void>
+   using LifetimeBoundK = HasValue<
+       Value, std::conditional_t<policy_trait_element_is_owner<Policy>::value,
+@@ -70,6 +80,7 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+   using LifetimeBoundV =
+       HasValue<Value, type_traits_internal::IsLifetimeBoundAssignment<
+                           typename Policy::mapped_type, V>>;
++#endif
+   template <class K, bool KValue, class V, bool VValue, typename... Dummy>
+   using LifetimeBoundKV =
+       absl::conjunction<LifetimeBoundK<K, KValue, absl::void_t<Dummy...>>,
+@@ -123,6 +134,25 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+   }                                                                            \
+   static_assert(true, "This is to force a semicolon.")
+ 
++#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, const &, const &,
++                  false, false, ABSL_INTERNAL_SINGLE_ARG());
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, const &, &&, false,
++                  false, ABSL_INTERNAL_SINGLE_ARG());
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, &&, const &, false,
++                  false, ABSL_INTERNAL_SINGLE_ARG());
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, &&, &&, false, false,
++                  ABSL_INTERNAL_SINGLE_ARG());
++
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, const &, const &,
++                  false, false, .first, const_iterator ABSL_INTERNAL_COMMA);
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, const &, &&, false,
++                  false, .first, const_iterator ABSL_INTERNAL_COMMA);
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, &&, const &, false,
++                  false, .first, const_iterator ABSL_INTERNAL_COMMA);
++  ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, &&, &&, false, false,
++                  .first, const_iterator ABSL_INTERNAL_COMMA);
++#else
+   ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, const &, const &,
+                   false, false, ABSL_INTERNAL_SINGLE_ARG());
+   ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, const &, const &,
+@@ -194,12 +224,14 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+                   .first, const_iterator ABSL_INTERNAL_COMMA);
+   ABSL_INTERNAL_X(insert_or_assign, insert_or_assign_impl, &&, &&, true, true,
+                   .first, const_iterator ABSL_INTERNAL_COMMA);
++#endif
+ #undef ABSL_INTERNAL_X
+ 
+   // All `try_emplace()` overloads make the same guarantees regarding rvalue
+   // arguments as `std::unordered_map::try_emplace()`, namely that these
+   // functions will not move from rvalue arguments if insertions do not happen.
+-  template <class K = key_type, int = EnableIf<LifetimeBoundK<K, false, K *>>(),
++  template <class K = key_type,
++            int = EnableIf<LifetimeBoundK<K, false, absl::void_t<>>>(),
+             class... Args,
+             typename std::enable_if<
+                 !std::is_convertible<K, const_iterator>::value, int>::type = 0>
+@@ -208,8 +240,9 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+     return try_emplace_impl(std::forward<K>(k), std::forward<Args>(args)...);
+   }
+ 
++#if !(defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9)
+   template <class K = key_type, class... Args,
+-            EnableIf<LifetimeBoundK<K, true, K *>> = 0,
++            EnableIf<LifetimeBoundK<K, true, absl::void_t<>>> = 0,
+             typename std::enable_if<
+                 !std::is_convertible<K, const_iterator>::value, int>::type = 0>
+   std::pair<iterator, bool> try_emplace(
+@@ -218,8 +251,10 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+     return this->template try_emplace<K, 0>(std::forward<K>(k),
+                                             std::forward<Args>(args)...);
+   }
++#endif
+ 
+-  template <class K = key_type, int = EnableIf<LifetimeBoundK<K, false>>(),
++  template <class K = key_type,
++            int = EnableIf<LifetimeBoundK<K, false, absl::void_t<>>>(),
+             class... Args,
+             typename std::enable_if<
+                 !std::is_convertible<K, const_iterator>::value, int>::type = 0>
+@@ -227,8 +262,9 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+       ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return try_emplace_impl(k, std::forward<Args>(args)...);
+   }
++#if !(defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9)
+   template <class K = key_type, class... Args,
+-            EnableIf<LifetimeBoundK<K, true>> = 0,
++            EnableIf<LifetimeBoundK<K, true, absl::void_t<>>> = 0,
+             typename std::enable_if<
+                 !std::is_convertible<K, const_iterator>::value, int>::type = 0>
+   std::pair<iterator, bool> try_emplace(
+@@ -236,30 +272,36 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+       Args &&...args) ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return this->template try_emplace<K, 0>(k, std::forward<Args>(args)...);
+   }
++#endif
+ 
+-  template <class K = key_type, int = EnableIf<LifetimeBoundK<K, false, K *>>(),
++  template <class K = key_type,
++            int = EnableIf<LifetimeBoundK<K, false, absl::void_t<>>>(),
+             class... Args>
+   iterator try_emplace(const_iterator, key_arg<K> &&k,
+                        Args &&...args) ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return try_emplace(std::forward<K>(k), std::forward<Args>(args)...).first;
+   }
++#if !(defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9)
+   template <class K = key_type, class... Args,
+-            EnableIf<LifetimeBoundK<K, true, K *>> = 0>
++            EnableIf<LifetimeBoundK<K, true, absl::void_t<>>> = 0>
+   iterator try_emplace(const_iterator hint,
+                        key_arg<K> &&k ABSL_INTERNAL_ATTRIBUTE_CAPTURED_BY(this),
+                        Args &&...args) ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return this->template try_emplace<K, 0>(hint, std::forward<K>(k),
+                                             std::forward<Args>(args)...);
+   }
++#endif
+ 
+-  template <class K = key_type, int = EnableIf<LifetimeBoundK<K, false>>(),
++  template <class K = key_type,
++            int = EnableIf<LifetimeBoundK<K, false, absl::void_t<>>>(),
+             class... Args>
+   iterator try_emplace(const_iterator, const key_arg<K> &k,
+                        Args &&...args) ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return try_emplace(k, std::forward<Args>(args)...).first;
+   }
++#if !(defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9)
+   template <class K = key_type, class... Args,
+-            EnableIf<LifetimeBoundK<K, true>> = 0>
++            EnableIf<LifetimeBoundK<K, true, absl::void_t<>>> = 0>
+   iterator try_emplace(const_iterator hint,
+                        const key_arg<K> &k
+                            ABSL_INTERNAL_ATTRIBUTE_CAPTURED_BY(this),
+@@ -267,6 +309,7 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+     return this->template try_emplace<K, 0>(hint, std::forward<K>(k),
+                                             std::forward<Args>(args)...);
+   }
++#endif
+ 
+   template <class K = key_type, class P = Policy>
+   MappedReference<P> at(const key_arg<K>& key) ABSL_ATTRIBUTE_LIFETIME_BOUND {
+@@ -290,7 +333,7 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+   }
+ 
+   template <class K = key_type, class P = Policy,
+-            int = EnableIf<LifetimeBoundK<K, false, K *>>()>
++            int = EnableIf<LifetimeBoundK<K, false, absl::void_t<>>>()>
+   MappedReference<P> operator[](key_arg<K> &&key)
+       ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     // It is safe to use unchecked_deref here because try_emplace
+@@ -299,16 +342,18 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+     return Policy::value(
+         &this->unchecked_deref(try_emplace(std::forward<K>(key)).first));
+   }
++#if !(defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9)
+   template <class K = key_type, class P = Policy, int &...,
+-            EnableIf<LifetimeBoundK<K, true, K *>> = 0>
++            EnableIf<LifetimeBoundK<K, true, absl::void_t<>>> = 0>
+   MappedReference<P> operator[](
+       key_arg<K> &&key ABSL_INTERNAL_ATTRIBUTE_CAPTURED_BY(this))
+       ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return this->template operator[]<K, P, 0>(std::forward<K>(key));
+   }
++#endif
+ 
+   template <class K = key_type, class P = Policy,
+-            int = EnableIf<LifetimeBoundK<K, false>>()>
++            int = EnableIf<LifetimeBoundK<K, false, absl::void_t<>>>()>
+   MappedReference<P> operator[](const key_arg<K> &key)
+       ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     // It is safe to use unchecked_deref here because try_emplace
+@@ -316,13 +361,15 @@ class raw_hash_map : public raw_hash_set<Policy, Hash, Eq, Alloc> {
+     // since it inserts if nothing is found for the given key.
+     return Policy::value(&this->unchecked_deref(try_emplace(key).first));
+   }
++#if !(defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 9)
+   template <class K = key_type, class P = Policy, int &...,
+-            EnableIf<LifetimeBoundK<K, true>> = 0>
++            EnableIf<LifetimeBoundK<K, true, absl::void_t<>>> = 0>
+   MappedReference<P> operator[](
+       const key_arg<K> &key ABSL_INTERNAL_ATTRIBUTE_CAPTURED_BY(this))
+       ABSL_ATTRIBUTE_LIFETIME_BOUND {
+     return this->template operator[]<K, P, 0>(key);
+   }
++#endif
+ 
+  private:
+   template <class K, class V>
