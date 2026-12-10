@@ -1,4 +1,5 @@
 #include "base/dispatch_completions.h"
+
 #include "base/tests/test_support.h"
 
 namespace {
@@ -21,9 +22,7 @@ void Complete(Event* event) {
   }
 }
 
-void* ContextFor(const Event& event) {
-  return event.context;
-}
+void* ContextFor(const Event& event) { return event.context; }
 }  // namespace
 
 int main() {
@@ -38,7 +37,7 @@ int main() {
                    {&valid, 11}};
   const auto status =
       base::internal::DispatchCompletions<Completion>(batch, 5, ContextFor);
-  REQUIRE(absl::IsInvalidArgument(status));
+  REQUIRE(base::IsInvalidArgument(status));
   REQUIRE(bytes == 21);
 
   Event successful[] = {{&valid, 2}, {&valid, 5}};

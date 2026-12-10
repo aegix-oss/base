@@ -2,11 +2,14 @@
 #define BASE_EPOLL_EVENT_LOOP_H_
 
 #include <sys/epoll.h>
+
 #include <atomic>
 #include <cstdint>
+
 #include "base/event_loop.h"
 
 namespace base {
+
 using NativeCompletionEvent = struct epoll_event;
 // Borrowed context prefix stored in epoll_event::data.ptr. Adapters may embed
 // it first in a larger stable-address node. The callback receives the native
@@ -32,33 +35,33 @@ class EpollEventLoop final : public EventLoop {
   // events is the native epoll mask. Registration borrows the descriptor and
   // completion; it does not close either on removal. Native registrations are
   // separate from EventLoop's socket listener registry.
-  absl::Status Register(int fd, uint32_t events, NativeCompletion& completion);
+  base::Status Register(int fd, uint32_t events, NativeCompletion& completion);
   // Replace the native interest mask/context of an existing registration.
   // Replacing a context does not invalidate copies already returned by epoll.
-  absl::Status Modify(int fd, uint32_t events, NativeCompletion& completion);
-  absl::Status Unregister(int fd);
+  base::Status Modify(int fd, uint32_t events, NativeCompletion& completion);
+  base::Status Unregister(int fd);
   void WakeUp() override;
 
  private:
-  friend absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
+  friend base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
       const Clock&);
   explicit EpollEventLoop(const Clock& clock);
 
  private:
-  absl::Status Initialize();
+  base::Status Initialize();
   // Compute remaining time again after EINTR. Kernel events are dispatched in
   // bounded batches; socket listener invocation remains in the base class.
-  absl::Status Wait(Timestamp deadline) override;
-  absl::Status UpdateRegistration(int operation,
+  base::Status Wait(Timestamp deadline) override;
+  base::Status UpdateRegistration(int operation,
                                   int fd,
                                   uint32_t events,
                                   NativeCompletion& completion);
   static void OnWake(NativeCompletionEvent* event);
   static void OnTimer(NativeCompletionEvent* event);
-  absl::Status AddSocketWatch(SocketFd fd,
+  base::Status AddSocketWatch(SocketFd fd,
                               uint64_t id,
                               SocketEventMask events) override;
-  absl::Status RemoveSocketWatch(SocketFd fd, uint64_t id) override;
+  base::Status RemoveSocketWatch(SocketFd fd, uint64_t id) override;
   static void OnSocketReady(NativeCompletionEvent* event);
   // Called only after the complete native batch, when successfully removed
   // watches can no longer be referenced by that batch's data.ptr values.
@@ -92,7 +95,7 @@ class EpollEventLoop final : public EventLoop {
     bool active = true;
     bool reclaimable = false;  // True only after a successful EPOLL_CTL_DEL.
   };
-  absl::flat_hash_map<SocketFd, std::unique_ptr<SocketWatch>> socket_watches_;
+  base::flat_hash_map<SocketFd, std::unique_ptr<SocketWatch>> socket_watches_;
   // Failed DEL nodes remain here until port close; successfully removed nodes
   // survive only until the end of any currently dispatching native batch.
   std::vector<std::unique_ptr<SocketWatch>> retired_socket_watches_;

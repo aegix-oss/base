@@ -15,10 +15,8 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/config.h"
-#include "absl/functional/any_invocable.h"
-#include "absl/log/absl_log.h"
 #include "base/clock.h"
+#include "base/logging.h"
 
 namespace base {
 namespace internal {
@@ -81,11 +79,7 @@ class DelayedTaskAllocator {
       : cache_(other.cache_) {}
   T* allocate(size_t count) {
     if (count > std::numeric_limits<size_t>::max() / sizeof(T)) {
-#ifdef ABSL_HAVE_EXCEPTIONS
       throw std::bad_array_new_length();
-#else
-      ABSL_LOG(FATAL) << "Delayed task allocation size overflow: " << count;
-#endif
     }
     return static_cast<T*>(cache_->Allocate(sizeof(T) * count, alignof(T)));
   }
@@ -130,17 +124,19 @@ struct ScheduledTask {
 };
 
 // Reusable timers retain their callback independently of pending schedules.
+template <class Callback>
 struct ReusableTimerTask : ScheduledTask {
-  explicit ReusableTimerTask(absl::AnyInvocable<void()> callback)
-      : callback(std::move(callback)) {
+  template <class F>
+  explicit ReusableTimerTask(F&& callback)
+      : callback(std::forward<F>(callback)) {
     reusable = true;
     dispatch = [](ScheduledTask* task, TaskAction action) {
       if (action == TaskAction::kRun) {
-        static_cast<ReusableTimerTask*>(task)->callback();
+        std::invoke(static_cast<ReusableTimerTask*>(task)->callback);
       }
     };
   }
-  absl::AnyInvocable<void()> callback;
+  Callback callback;
 };
 
 // Recognize empty nullable callback wrappers without requiring every callable
@@ -159,9 +155,11 @@ bool IsEmptyCallback(const std::function<Signature>& callback) {
   return !callback;
 }
 
-template <typename Signature>
-bool IsEmptyCallback(const absl::AnyInvocable<Signature>& callback) {
-  return !callback;
+template <class Callback>
+void DiscardCallback(Callback&& callback) {
+  // Retain the former by-value API's capture consumption on rejection.
+  std::decay_t<Callback> discarded(std::forward<Callback>(callback));
+  (void)discarded;
 }
 
 // Store the concrete capture with its node. Dispatch owns capture cleanup
@@ -214,15 +212,12 @@ class TaskScheduler {
   ~TaskScheduler();
   // Publish a one-shot task or return null if empty/stopped. Nonpositive delays
   // enter ordinary queues; positive delays share the reusable-timer heap.
-  std::shared_ptr<ScheduledTask> Post(absl::AnyInvocable<void() &&> callback,
-                                      base::TimeDelta delay);
   // Store a decayed concrete callable together with its node. The shared_ptr
   // retains the concrete deleter when converted to ScheduledTask ownership;
   // ScheduledTask therefore needs no virtual destructor for this path.
-  template <
-      typename Callback,
-      std::enable_if_t<std::is_invocable_r_v<void, std::decay_t<Callback>&&>,
-                       int> = 0>
+  template <class Callback>
+    requires(std::is_constructible_v<std::decay_t<Callback>, Callback &&> &&
+             std::is_invocable_r_v<void, std::decay_t<Callback> &&>)
   std::shared_ptr<ScheduledTask> Post(Callback&& callback,
                                       base::TimeDelta delay) {
     if (IsEmptyCallback(callback)) {
@@ -230,9 +225,7 @@ class TaskScheduler {
     }
     if (!accepting()) {
       // Preserve the by-value API's consumption of an rvalue on rejection.
-      std::decay_t<Callback> discarded_callback(
-          std::forward<Callback>(callback));
-      (void)discarded_callback;
+      DiscardCallback(std::forward<Callback>(callback));
       return nullptr;
     }
     const bool owner = IsOwner();
@@ -246,7 +239,16 @@ class TaskScheduler {
     return Submit(std::move(task), delay, owner);
   }
   // Owner-only reusable node creation; initially absent from the deadline heap.
-  std::shared_ptr<ScheduledTask> MakeTimer(absl::AnyInvocable<void()> callback);
+  template <class Callback>
+    requires(std::is_constructible_v<std::decay_t<Callback>, Callback &&> &&
+             std::is_invocable_r_v<void, std::decay_t<Callback>&>)
+  std::shared_ptr<ScheduledTask> MakeTimer(Callback&& callback) {
+    CheckOwner();
+    auto task = std::make_shared<ReusableTimerTask<std::decay_t<Callback>>>(
+        std::forward<Callback>(callback));
+    task->lifetime = lifetime_;
+    return task;
+  }
   // Preserve sequence/generation for an unchanged pending deadline. Otherwise
   // assign a new sequence and invalidate any previously extracted ready entry.
   void SetDeadline(const std::shared_ptr<ScheduledTask>& task, Timestamp time);
@@ -296,10 +298,9 @@ class TaskScheduler {
 
  private:
   // Publish a fully constructed callback node. Assign lifetime, deadline and
-  // sequence here so erased and concrete callback paths share the same policy.
+  // sequence here so every concrete callback type shares the same policy.
   std::shared_ptr<ScheduledTask> Submit(std::shared_ptr<ScheduledTask> task,
-                                        base::TimeDelta delay,
-                                        bool owner);
+                                        base::TimeDelta delay, bool owner);
   // A common ordering source for owner posts, producer posts and timer rearms.
   // The counter gives unique order; queue locks provide producer publication.
   uint64_t NextSequence();

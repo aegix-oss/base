@@ -13,16 +13,14 @@
 #include <cerrno>
 #include <limits>
 
-#include "absl/log/absl_check.h"
-#include "absl/log/absl_log.h"
+#include "base/check.h"
 #include "base/dispatch_completions.h"
+#include "base/logging.h"
 
 namespace base {
 namespace {
 #if defined(BASE_HAVE_EPOLL_PWAIT2) || defined(BASE_HAVE_EPOLL_PWAIT2_SYSCALL)
-int PreciseWait(int port,
-                epoll_event* events,
-                int count,
+int PreciseWait(int port, epoll_event* events, int count,
                 const timespec* timeout) {
 #if defined(BASE_HAVE_EPOLL_PWAIT2)
   return epoll_pwait2(port, events, count, timeout, nullptr);
@@ -41,11 +39,11 @@ int PreciseWait(int port,
 }
 #endif
 
-absl::Status SystemError(const char* operation, int fd = -1) {
+base::Status SystemError(const char* operation, int fd = -1) {
   const int error = errno;
-  const auto status = absl::ErrnoToStatus(error, operation);
-  ABSL_LOG_EVERY_N_SEC(ERROR, 5)
-      << "EpollEventLoop fd=" << fd << " errno=" << error << ' ' << status;
+  const auto status = base::ErrnoToStatus(error, operation);
+  BASE_LOG_EVERY_N_SEC(Error, 5, "EpollEventLoop fd={} errno={} {}", fd, error,
+                       status.ToString());
   return status;
 }
 void DrainWakeCounter(int fd) {
@@ -58,8 +56,9 @@ void DrainWakeCounter(int fd) {
     result = read(fd, &value, sizeof(value));
   } while (result < 0 && errno == EINTR);
   const int error = errno;
-  ABSL_CHECK(result == sizeof(value) || (result < 0 && error == EAGAIN))
-      << "EpollEventLoop counter read failed: fd=" << fd << " errno=" << error;
+  if (!(result == sizeof(value) || (result < 0 && error == EAGAIN))) {
+    BASE_FATAL("EpollEventLoop counter read failed: fd={} errno={}", fd, error);
+  }
 }
 }  // namespace
 
@@ -85,32 +84,28 @@ EpollEventLoop::~EpollEventLoop() {
   }
 }
 
-NativeHandle EpollEventLoop::native_handle() const {
-  return port_;
-}
+NativeHandle EpollEventLoop::native_handle() const { return port_; }
 
 const char* EpollEventLoop::wait_mechanism() const {
   return precise_wait_ ? "epoll_pwait2" : "epoll + one-shot timerfd";
 }
 
-absl::Status EpollEventLoop::Register(int fd,
-                                      uint32_t events,
+base::Status EpollEventLoop::Register(int fd, uint32_t events,
                                       NativeCompletion& completion) {
   return UpdateRegistration(EPOLL_CTL_ADD, fd, events, completion);
 }
 
-absl::Status EpollEventLoop::Modify(int fd,
-                                    uint32_t events,
+base::Status EpollEventLoop::Modify(int fd, uint32_t events,
                                     NativeCompletion& completion) {
   return UpdateRegistration(EPOLL_CTL_MOD, fd, events, completion);
 }
 
-absl::Status EpollEventLoop::Unregister(int fd) {
-  ABSL_CHECK(IsOnLoopThread());
+base::Status EpollEventLoop::Unregister(int fd) {
+  BASE_CHECK(IsOnLoopThread());
   if (epoll_ctl(port_, EPOLL_CTL_DEL, fd, nullptr) < 0) {
     return SystemError("epoll DEL", fd);
   }
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
 void EpollEventLoop::WakeUp() {
@@ -126,14 +121,15 @@ void EpollEventLoop::WakeUp() {
   const int error = errno;
   // A saturated eventfd is already readable, so EAGAIN still guarantees an
   // outstanding wake rather than requiring a retry loop that could burn CPU.
-  ABSL_CHECK(result == sizeof(value) || (result < 0 && error == EAGAIN))
-      << "EpollEventLoop wake write failed: fd=" << wake_.completion.fd
-      << " errno=" << error;
+  if (!(result == sizeof(value) || (result < 0 && error == EAGAIN))) {
+    BASE_FATAL("EpollEventLoop wake write failed: fd={} errno={}",
+               wake_.completion.fd, error);
+  }
 }
 
 EpollEventLoop::EpollEventLoop(const Clock& clock) : EventLoop(clock) {}
 
-absl::Status EpollEventLoop::Initialize() {
+base::Status EpollEventLoop::Initialize() {
   port_ = epoll_create1(EPOLL_CLOEXEC);
   if (port_ < 0) {
     return SystemError("epoll_create1");
@@ -151,9 +147,8 @@ absl::Status EpollEventLoop::Initialize() {
   }
 #if defined(BASE_HAVE_EPOLL_PWAIT2) || defined(BASE_HAVE_EPOLL_PWAIT2_SYSCALL)
   // Compile-time availability does not guarantee runtime kernel support.
-  // Restrict this relative timeout path to the steady domain; the default
-  // suspend-aware clock uses a timerfd with a matching CLOCK_BOOTTIME domain.
-  if (clock().UsesSteadyClock()) {
+  // Clock always uses CLOCK_MONOTONIC, matching this relative timeout path.
+  {
     epoll_event event;
     timespec zero{};
     const int result = PreciseWait(port_, &event, 1, &zero);
@@ -163,9 +158,10 @@ absl::Status EpollEventLoop::Initialize() {
       return SystemError("epoll_pwait2");
     } else {
       const int error = errno;
-      ABSL_LOG_FIRST_N(INFO, 1)
-          << "EpollEventLoop epoll_pwait2 probe failed: errno=" << error
-          << "; using epoll with one-shot timerfd";
+      BASE_LOG_ONCE(Info,
+                    "EpollEventLoop epoll_pwait2 probe failed: errno={}; using "
+                    "epoll with one-shot timerfd",
+                    error);
     }
   }
 #endif
@@ -174,19 +170,18 @@ absl::Status EpollEventLoop::Initialize() {
     // the number of delayed tasks and reusable timers in the shared heap.
     timer_.loop = this;
     timer_.completion.callback = OnTimer;
-    timer_.completion.fd = timerfd_create(
-        clock().UsesSteadyClock() ? CLOCK_MONOTONIC : CLOCK_BOOTTIME,
-        TFD_NONBLOCK | TFD_CLOEXEC);
+    timer_.completion.fd =
+        timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
     if (timer_.completion.fd < 0) {
       return SystemError("timerfd_create");
     }
     return Register(timer_.completion.fd, EPOLLIN | EPOLLET, timer_.completion);
   }
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
-absl::Status EpollEventLoop::Wait(Timestamp deadline) {
-  ABSL_CHECK(IsOnLoopThread());
+base::Status EpollEventLoop::Wait(Timestamp deadline) {
+  BASE_CHECK(IsOnLoopThread());
   epoll_event events[64];
   int count;
   for (;;) {
@@ -252,15 +247,15 @@ absl::Status EpollEventLoop::Wait(Timestamp deadline) {
   return status;
 }
 
-absl::Status EpollEventLoop::UpdateRegistration(int operation,
-                                                int fd,
+base::Status EpollEventLoop::UpdateRegistration(int operation, int fd,
                                                 uint32_t events,
                                                 NativeCompletion& completion) {
-  ABSL_CHECK(IsOnLoopThread());
+  BASE_CHECK(IsOnLoopThread());
   if (!completion.callback) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "EpollEventLoop rejected empty completion callback: fd=" << fd;
-    return absl::InvalidArgumentError("empty completion");
+    BASE_LOG_EVERY_N_SEC(
+        Warning, 5, "EpollEventLoop rejected empty completion callback: fd={}",
+        fd);
+    return base::InvalidArgumentError("empty completion");
   }
   epoll_event event{};
   event.events = events;
@@ -270,7 +265,7 @@ absl::Status EpollEventLoop::UpdateRegistration(int operation,
                        fd);
   }
   completion.fd = fd;
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
 void EpollEventLoop::OnWake(NativeCompletionEvent* event) {
@@ -290,8 +285,7 @@ void EpollEventLoop::OnTimer(NativeCompletionEvent* event) {
   timer->loop->timer_expired_ = true;
 }
 
-absl::Status EpollEventLoop::AddSocketWatch(SocketFd fd,
-                                            uint64_t id,
+base::Status EpollEventLoop::AddSocketWatch(SocketFd fd, uint64_t id,
                                             SocketEventMask events) {
   auto watch = std::make_unique<SocketWatch>();
   watch->completion.callback = OnSocketReady;
@@ -311,13 +305,13 @@ absl::Status EpollEventLoop::AddSocketWatch(SocketFd fd,
   return status;
 }
 
-absl::Status EpollEventLoop::RemoveSocketWatch(SocketFd fd, uint64_t id) {
+base::Status EpollEventLoop::RemoveSocketWatch(SocketFd fd, uint64_t id) {
   auto it = socket_watches_.find(fd);
   if (it == socket_watches_.end() || it->second->id != id) {
-    ABSL_LOG_EVERY_N_SEC(ERROR, 5)
-        << "EpollEventLoop::RemoveSocketWatch missing fd=" << fd
-        << " id=" << id;
-    return absl::NotFoundError("socket watch not found");
+    BASE_LOG_EVERY_N_SEC(
+        Error, 5, "EpollEventLoop::RemoveSocketWatch missing fd={} id={}", fd,
+        id);
+    return base::NotFoundError("socket watch not found");
   }
   auto watch = std::move(it->second);
   socket_watches_.erase(it);

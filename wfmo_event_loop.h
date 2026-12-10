@@ -3,8 +3,10 @@
 
 #include <windows.h>
 #include <winsock2.h>
+
 #include <array>
 #include <atomic>
+
 #include "base/event_loop.h"
 
 namespace base {
@@ -28,22 +30,20 @@ class WfmoEventLoop final : public EventLoop {
   void WakeUp() override;
 
  private:
-  friend absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
-      EventLoopType,
-      const Clock&);
-  absl::Status Initialize();
-  absl::Status Wait(Timestamp deadline) override;
-  absl::Status AddSocketWatch(SocketFd fd,
-                              uint64_t id,
+  friend base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
+      EventLoopType, const Clock&);
+  base::Status Initialize();
+  base::Status Wait(Timestamp deadline) override;
+  base::Status AddSocketWatch(SocketFd fd, uint64_t id,
                               SocketEventMask events) override;
-  absl::Status RemoveSocketWatch(SocketFd fd, uint64_t id) override;
+  base::Status RemoveSocketWatch(SocketFd fd, uint64_t id) override;
   // Rebuild only after registration changes. Successful socket dispatch rotates
   // the cached socket entries so a permanently ready low index cannot starve
   // its peers. Socket handles precede the two control handles; task/timer
   // progress is guaranteed by the common scheduler on every turn. User
   // callbacks run later, outside this handle snapshot.
   void RebuildWaitHandles();
-  absl::Status DispatchWaitResult(DWORD result);
+  base::Status DispatchWaitResult(DWORD result);
 
   struct SocketWatch {
     ~SocketWatch();
@@ -56,7 +56,7 @@ class WfmoEventLoop final : public EventLoop {
   HANDLE timer_ = nullptr;
   std::atomic<bool> wake_pending_{false};
   Timestamp armed_deadline_ = Timestamp::Infinite();
-  absl::flat_hash_map<SocketFd, std::unique_ptr<SocketWatch>> socket_watches_;
+  base::flat_hash_map<SocketFd, std::unique_ptr<SocketWatch>> socket_watches_;
   std::array<HANDLE, MAXIMUM_WAIT_OBJECTS> handles_{};
   std::array<SocketWatch*, MAXIMUM_WAIT_OBJECTS> watches_{};
   DWORD wait_count_ = 2;

@@ -1,12 +1,12 @@
 #ifndef BASE_IOCP_EVENT_LOOP_H_
 #define BASE_IOCP_EVENT_LOOP_H_
 
-#include <winsock2.h>
-
 #include <windows.h>
+#include <winsock2.h>
 
 #include <atomic>
 #include <cstdint>
+
 #include "base/event_loop.h"
 
 namespace base {
@@ -42,47 +42,47 @@ class IocpEventLoop final : public EventLoop {
   // operations. Handles and completion nodes remain caller-owned. Do not mix
   // native overlapped consumption and RegisterSocket readiness on the same
   // socket; there is no API here to detach an associated handle from an IOCP.
-  absl::Status AssociateHandle(HANDLE handle);
+  base::Status AssociateHandle(HANDLE handle);
   // The owner dispatches this independent completion port in an execution
   // hook. Detach it before closing the borrowed handle.
-  absl::Status AttachCompletionPort(HANDLE port);
+  base::Status AttachCompletionPort(HANDLE port);
   void DetachCompletionPort(HANDLE port);
   // Owner-only synchronous rollback pump for adapters borrowing this IOCP.
   // Dispatches one native batch, including other owners' completion callbacks;
   // callers must tolerate reentrancy and retain all callback state. Does not
   // run ordinary tasks, execution hooks, or the full RunOnce loop.
-  absl::Status DispatchCompletionsForShutdown(uint32_t timeout_ms);
+  base::Status DispatchCompletionsForShutdown(uint32_t timeout_ms);
   // Thread-safe; never resubmit or free a node before its completion returns.
   // Enqueue a synthetic completion, not an overlapped read/write. bytes becomes
   // dwNumberOfBytesTransferred. Unlike WakeUp, successful submissions are not
   // coalesced. Caller synchronization must prevent concurrent node reuse.
-  absl::Status Submit(NativeCompletion& completion, uint32_t bytes = 0);
+  base::Status Submit(NativeCompletion& completion, uint32_t bytes = 0);
   void WakeUp() override;
 
  private:
-  friend absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
+  friend base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
       EventLoopType,
       const Clock&);
 
  private:
-  absl::Status Initialize();
+  base::Status Initialize();
   // After socket activity, try one ready completion before preparing a finite
   // wait. Otherwise arm the shared high-resolution timer and consume a batch.
   // Socket enumeration errors are returned with dispatch errors.
-  absl::Status Wait(Timestamp deadline) override;
+  base::Status Wait(Timestamp deadline) override;
   static void OnWake(NativeCompletionEvent* event);
   // Owner callback. Only consuming this packet permits another association;
   // logical task cancellation alone does not reclaim a queued notification.
   static void OnTimer(NativeCompletionEvent* event);
-  absl::Status AddSocketWatch(SocketFd fd,
+  base::Status AddSocketWatch(SocketFd fd,
                               uint64_t id,
                               SocketEventMask events) override;
-  absl::Status RemoveSocketWatch(SocketFd fd, uint64_t id) override;
+  base::Status RemoveSocketWatch(SocketFd fd, uint64_t id) override;
   static void OnSocketReady(NativeCompletionEvent* event);
   struct SocketWatch;
   // Try to retract the native association/packet. A packet already taken into
   // the current native batch must keep its context alive until dispatch ends.
-  static absl::Status StopSocketWait(SocketWatch& watch);
+  static base::Status StopSocketWait(SocketWatch& watch);
   void ReclaimSocketWatches();
 
  private:
@@ -118,11 +118,11 @@ class IocpEventLoop final : public EventLoop {
     bool queued = false;
     bool active = false;
   };
-  absl::flat_hash_map<SocketFd, std::unique_ptr<SocketWatch>> socket_watches_;
+  base::flat_hash_map<SocketFd, std::unique_ptr<SocketWatch>> socket_watches_;
   // After stopping a wait, a dequeued completion still owns a borrowed pointer.
   // Retain its watch until that packet is consumed or the port is closed.
   std::vector<std::unique_ptr<SocketWatch>> retired_socket_watches_;
-  absl::Status socket_status_;
+  base::Status socket_status_;
   // Owner only. Real readiness in the preceding native batch permits one
   // nonblocking dequeue. Clear on each Wait so an idle socket cannot make
   // timer-driven workloads repeatedly query an empty completion port.

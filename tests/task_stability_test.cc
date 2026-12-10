@@ -1,11 +1,9 @@
-#include "base/tests/test_support.h"
-
 #include <algorithm>
 #include <array>
 #include <thread>
 #include <vector>
 
-#include "absl/time/clock.h"
+#include "base/tests/test_support.h"
 
 namespace {
 void SnapshotBoundaries() {
@@ -607,7 +605,6 @@ void TimingSamples() {
 }  // namespace
 
 int main() {
-  REQUIRE(base::Clock::Get()->UsesSteadyClock());
   SnapshotBoundaries();
   TimersDueDuringTaskBatch();
   StopAfterProgress();

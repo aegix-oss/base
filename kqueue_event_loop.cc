@@ -1,5 +1,4 @@
 #include "base/kqueue_event_loop.h"
-#include "base/time_delta_posix.h"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -7,17 +6,18 @@
 #include <algorithm>
 #include <cerrno>
 
-#include "absl/log/absl_check.h"
-#include "absl/log/absl_log.h"
+#include "base/check.h"
 #include "base/dispatch_completions.h"
+#include "base/logging.h"
+#include "base/time_delta_posix.h"
 
 namespace base {
 namespace {
-absl::Status SystemError(const char* operation, int fd = -1) {
+base::Status SystemError(const char* operation, int fd = -1) {
   const int error = errno;
-  const auto status = absl::ErrnoToStatus(error, operation);
-  ABSL_LOG_EVERY_N_SEC(ERROR, 5)
-      << "KqueueEventLoop fd=" << fd << " errno=" << error << ' ' << status;
+  const auto status = base::ErrnoToStatus(error, operation);
+  BASE_LOG_EVERY_N_SEC(Error, 5, "KqueueEventLoop fd={} errno={} {}", fd, error,
+                       status.ToString());
   return status;
 }
 }  // namespace
@@ -39,19 +39,19 @@ NativeHandle KqueueEventLoop::native_handle() const {
 }
 
 const char* KqueueEventLoop::wait_mechanism() const {
-  return clock().UsesSteadyClock() ? "kqueue timespec wait"
-                                   : "kqueue + continuous one-shot timer";
+  return "kqueue timespec wait";
 }
 
-absl::Status KqueueEventLoop::Register(int fd,
+base::Status KqueueEventLoop::Register(int fd,
                                        int16_t filter,
                                        uint16_t flags,
                                        NativeCompletion& completion) {
-  ABSL_CHECK(IsOnLoopThread());
+  BASE_CHECK(IsOnLoopThread());
   if (!completion.callback) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "KqueueEventLoop rejected empty completion callback: fd=" << fd;
-    return absl::InvalidArgumentError("empty completion");
+    BASE_LOG_EVERY_N_SEC(
+        Warning, 5, "KqueueEventLoop rejected empty completion callback: fd={}",
+        fd);
+    return base::InvalidArgumentError("empty completion");
   }
   struct kevent change;
   EV_SET(&change, fd, filter, flags | EV_ADD, 0, 0, &completion);
@@ -59,17 +59,17 @@ absl::Status KqueueEventLoop::Register(int fd,
     return SystemError("kevent ADD", fd);
   }
   completion.handle = fd;
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
-absl::Status KqueueEventLoop::Unregister(int fd, int16_t filter) {
-  ABSL_CHECK(IsOnLoopThread());
+base::Status KqueueEventLoop::Unregister(int fd, int16_t filter) {
+  BASE_CHECK(IsOnLoopThread());
   struct kevent change;
   EV_SET(&change, fd, filter, EV_DELETE, 0, 0, nullptr);
   if (kevent(port_, &change, 1, nullptr, 0, nullptr) < 0) {
     return SystemError("kevent DELETE", fd);
   }
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
 void KqueueEventLoop::WakeUp() {
@@ -87,12 +87,14 @@ void KqueueEventLoop::WakeUp() {
     result = kevent(port_, &change, 1, nullptr, 0, nullptr);
   } while (result < 0 && errno == EINTR);
   const int error = errno;
-  ABSL_CHECK(result == 0) << "KqueueEventLoop wake failed: errno=" << error;
+  if (!(result == 0)) {
+    BASE_FATAL("KqueueEventLoop wake failed: errno={}", error);
+  }
 }
 
 KqueueEventLoop::KqueueEventLoop(const Clock& clock) : EventLoop(clock) {}
 
-absl::Status KqueueEventLoop::Initialize() {
+base::Status KqueueEventLoop::Initialize() {
   port_ = kqueue();
   if (port_ < 0) {
     return SystemError("kqueue");
@@ -101,24 +103,21 @@ absl::Status KqueueEventLoop::Initialize() {
     return SystemError("fcntl");
   }
   wake_.loop = this;
-  // Stable object addresses provide per-loop synthetic identifiers without
-  // consuming a separate fd for the wake or the one-shot timer.
+  // A stable object address provides a per-loop synthetic wake identifier
+  // without consuming a separate fd.
   wake_.completion.handle = reinterpret_cast<uintptr_t>(&wake_);
   wake_.completion.callback = OnWake;
-  timer_.loop = this;
-  timer_.completion.handle = reinterpret_cast<uintptr_t>(&timer_);
-  timer_.completion.callback = OnTimer;
   struct kevent change;
   EV_SET(&change, wake_.completion.handle, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0,
          &wake_.completion);
   if (kevent(port_, &change, 1, nullptr, 0, nullptr) < 0) {
     return SystemError("kevent ADD");
   }
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
-absl::Status KqueueEventLoop::Wait(Timestamp deadline) {
-  ABSL_CHECK(IsOnLoopThread());
+base::Status KqueueEventLoop::Wait(Timestamp deadline) {
+  BASE_CHECK(IsOnLoopThread());
   struct kevent events[64];
   const bool infinite = deadline.IsInfinite();
   const bool poll = deadline == Timestamp::Zero();
@@ -134,33 +133,9 @@ absl::Status KqueueEventLoop::Wait(Timestamp deadline) {
     if (!infinite && !poll) {
       timeout = base::ToTimespec(remaining);
     }
-    // Match waiting to Clock's suspend semantics. A plain relative kevent wait
-    // is used for the steady clock; the default continuous clock uses a timer
-    // carrying NOTE_MACH_CONTINUOUS_TIME instead of polling for elapsed sleep.
-    if (!clock().UsesSteadyClock() && remaining > base::TimeDelta::Zero()) {
-      if (deadline != armed_deadline_) {
-        // Update only when the nearest deadline changes. Infinity removes an
-        // old arm; finite deadlines replace it with a single one-shot event.
-        struct kevent change;
-        if (infinite) {
-          EV_SET(&change, timer_.completion.handle, EVFILT_TIMER, EV_DELETE, 0,
-                 0, nullptr);
-        } else {
-          EV_SET(&change, timer_.completion.handle, EVFILT_TIMER,
-                 EV_ADD | EV_ONESHOT,
-                 NOTE_USECONDS | NOTE_MACH_CONTINUOUS_TIME | NOTE_CRITICAL,
-                 remaining.ToMicroseconds(), &timer_.completion);
-        }
-        if (kevent(port_, &change, 1, nullptr, 0, nullptr) < 0) {
-          return SystemError("kevent timer");
-        }
-        armed_deadline_ = deadline;
-      }
-      count = kevent(port_, nullptr, 0, events, 64, nullptr);
-    } else {
-      count =
-          kevent(port_, nullptr, 0, events, 64, infinite ? nullptr : &timeout);
-    }
+    // Clock always uses the steady domain, matching a relative kevent wait.
+    count =
+        kevent(port_, nullptr, 0, events, 64, infinite ? nullptr : &timeout);
     if (count >= 0) {
       break;
     }
@@ -184,14 +159,7 @@ void KqueueEventLoop::OnWake(NativeCompletionEvent* event) {
   wake->loop->wake_pending_.store(false, std::memory_order_release);
 }
 
-void KqueueEventLoop::OnTimer(NativeCompletionEvent* event) {
-  // Expiration is a wake signal only; common scheduler generation/deadline
-  // checks decide which callbacks are still eligible to run.
-  auto* timer = static_cast<Notification*>(event->udata);
-  timer->loop->armed_deadline_ = Timestamp::Infinite();
-}
-
-absl::Status KqueueEventLoop::AddSocketWatch(SocketFd fd,
+base::Status KqueueEventLoop::AddSocketWatch(SocketFd fd,
                                              uint64_t id,
                                              SocketEventMask events) {
   auto watch = std::make_unique<SocketWatch>();
@@ -220,21 +188,21 @@ absl::Status KqueueEventLoop::AddSocketWatch(SocketFd fd,
     watch->writable = true;
   }
   socket_watches_.emplace(fd, std::move(watch));
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
-absl::Status KqueueEventLoop::RemoveSocketWatch(SocketFd fd, uint64_t id) {
+base::Status KqueueEventLoop::RemoveSocketWatch(SocketFd fd, uint64_t id) {
   auto it = socket_watches_.find(fd);
   if (it == socket_watches_.end() || it->second->id != id) {
-    ABSL_LOG_EVERY_N_SEC(ERROR, 5)
-        << "KqueueEventLoop::RemoveSocketWatch missing fd=" << fd
-        << " id=" << id;
-    return absl::NotFoundError("socket watch not found");
+    BASE_LOG_EVERY_N_SEC(
+        Error, 5, "KqueueEventLoop::RemoveSocketWatch missing fd={} id={}", fd,
+        id);
+    return base::NotFoundError("socket watch not found");
   }
   auto watch = std::move(it->second);
   socket_watches_.erase(it);
   watch->active = false;
-  absl::Status status;
+  base::Status status;
   if (watch->readable) {
     status.Update(Unregister(fd, EVFILT_READ));
   }

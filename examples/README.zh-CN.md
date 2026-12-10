@@ -1,14 +1,14 @@
 # EventLoop 独立样例与对照验证
 
-基础库、样例和新实现基准使用 C++17。样例不需要 QUICHE/MsQuic；真实旧实现对照是单独的可选目标。
+基础库、样例和新实现基准使用 C++20。样例不需要 QUICHE/MsQuic；真实旧实现对照是单独的可选目标。编译要求见上级 README；下文历史性能记录保留当时的工具链条件。
 
 生产接入更新（2026-11-17）：rquic 已直接使用 base EventLoop/Clock，QUICHE 适配位于 `rquic/quiche/`。旧 loop 源码已删除；开启 `BASE_COMPARE_RQUIC` 时必须额外设置 `-DBASE_LEGACY_RQUIC_ROOT=<冻结源码绝对路径>`，例如检出 `c08d12a04` 的独立工作树。该基线为“旧 EventLoop + base Clock”，不能用于冒充更早的完整旧时钟基线；历史报告保持原测试口径。
 
 ## 日志
 
-EventLoop 使用 Abseil 日志：系统调用/清理失败和无效完成项为 ERROR，非法参数及负 execution 等待时间修正为 WARNING；可能重复触发的异常按日志点限流 5 秒。停止后的拒绝、ET 重臂拒绝、撤销不存在的注册等诊断使用 VLOG(1)，迟到 socket 通知使用 VLOG(2)。正常超时、EINTR 重试和任务执行不打印默认日志。Linux 的 epoll_pwait2 运行时探测回退打印一次 INFO。
+EventLoop 使用 `base/logging.h`：系统调用/清理失败和无效完成项为 Error，非法参数及负 execution 等待时间修正为 Warning；可能重复触发的异常按日志点限流 5 秒。停止后的拒绝、ET 重臂拒绝、撤销不存在的注册等诊断使用 Debug，迟到 socket 通知使用 Trace。正常超时、EINTR 重试和任务执行不打印默认日志。Linux 的 epoll_pwait2 运行时探测回退打印一次 Info。
 
-库不调用 `absl::InitializeLog()`，也不修改进程日志级别或 sink；初始化和 verbosity 由宿主负责。测试直接运行时出现“初始化之前日志输出到 STDERR”的 Abseil 提示属于默认行为。日志不改变 Status 返回、取消或清理顺序；系统错误码在打印前保存。
+宿主通过 `base::SetLogger()` 注入 sink，未安装时不输出日志；注册操作应在工作线程启动前或完全停止后执行。测试和示例安装只输出 Warning/Error 的控制台 sink。日志不改变 Status 返回、取消或清理顺序；系统错误码在打印前保存。CHECK/FATAL 不依赖日志是否启用，始终保留终止语义。
 
 ## 构建与运行
 
@@ -24,7 +24,7 @@ ctest --test-dir build-base -C Release --output-on-failure
 .\build-base\examples\Release\base_event_loop_example.exe 500
 ```
 
-Linux/macOS 使用对应单配置 CMake 构建目录，并去掉可执行文件路径中的 `Release` 和 `.exe`。Linux 的执行入口见下文，实测记录见验证文档第 20 节；macOS 仍无本地运行结果。混合样例在创建 loop 前显式调用 `base::EnableSteadyClock()`。
+Linux/macOS 使用对应单配置 CMake 构建目录，并去掉可执行文件路径中的 `Release` 和 `.exe`。Linux 的历史执行入口及实测记录见下文；macOS 仍无本地运行结果。当前 Clock 固定使用 steady clock，无需模式开关。
 
 `event_loop_example.cc` 直接使用 base API，实现 UDP 回环 echo，默认 500 轮：每轮 16 个普通任务发送数据，同时触发一个 250μs 延迟任务、一个 Timer，并取消一个延迟任务、取消再重设 Timer。最终核对包序号、回包数、普通/延迟/Timer 回调数，输出 RTT 与延迟任务的超期分布。超时、丢包、重复、取消回调误执行均使程序失败，不静默跳过。
 
@@ -175,7 +175,7 @@ python base/benchmarks/run_media_comparison.py `
 
 ## Linux V1–V8 入口
 
-使用独立 base CMake 是为了验证该库可脱离生产工程构建；这里不调用顶层 `build-linux64.sh`，也不切换生产后端。旧对照需要支持 C++20 的 GCC，base 仍为 C++17。本次使用仓库旁置 GCC 10；CMake 4 配置旧 libevent 时另加 `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`。
+使用独立 base CMake 是为了验证该库可脱离生产工程构建；这里不调用顶层 `build-linux64.sh`，也不切换生产后端。以下历史数据采集时旧对照使用 C++20、base 使用 C++17，工具链为仓库旁置 GCC 10；CMake 4 配置旧 libevent 时另加 `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`。当前 base 已要求 C++20，复跑时需按上级 README 选择支持的标准库或 fmt 后端。
 
 ```sh
 cmake -S base -B build-base-linux -G Ninja -DCMAKE_BUILD_TYPE=Release \

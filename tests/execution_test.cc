@@ -1,9 +1,7 @@
-#include "base/tests/test_support.h"
-
 #include <thread>
 #include <vector>
 
-#include "absl/time/clock.h"
+#include "base/tests/test_support.h"
 
 namespace {
 // Record the logical wait deadline without relying on OS scheduling precision.
@@ -19,19 +17,18 @@ class RecordingLoop : public base::EventLoop {
   int waits = 0;
 
  private:
-  absl::Status Wait(base::Timestamp deadline) override {
+  base::Status Wait(base::Timestamp deadline) override {
     waited = deadline;
     entered = clock().Now();
     ++waits;
-    return absl::OkStatus();
+    return base::OkStatus();
   }
-  absl::Status AddSocketWatch(base::SocketFd,
-                              uint64_t,
+  base::Status AddSocketWatch(base::SocketFd, uint64_t,
                               base::SocketEventMask) override {
-    return absl::UnimplementedError("test has no sockets");
+    return base::UnimplementedError("test has no sockets");
   }
-  absl::Status RemoveSocketWatch(base::SocketFd, uint64_t) override {
-    return absl::OkStatus();
+  base::Status RemoveSocketWatch(base::SocketFd, uint64_t) override {
+    return base::OkStatus();
   }
 };
 

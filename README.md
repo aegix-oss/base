@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-**base** is a C++17 static library for applications that need to drive socket I/O, tasks, and timers on one thread. The application creates an `EventLoop` and calls `RunOnce()` on that same thread. Other threads can post work and wake the loop.
+**base** is a C++20 static library for applications that need to drive socket I/O, tasks, and timers on one thread. The application creates an `EventLoop` and calls `RunOnce()` on that same thread. Other threads can post work and wake the loop.
 
 ## Features
 
@@ -13,7 +13,17 @@
 
 ## Build and run
 
-Run the following commands from the root of the `base` repository. You need CMake 3.19 or later and a C++17 compiler. The standalone build fetches Abseil using Git on the first configure. For an offline build, pass `-DFETCHCONTENT_SOURCE_DIR_ABSEIL-CPP=/path/to/abseil-cpp` pointing to a local source checkout. Tests and examples are both off by default.
+Run the following commands from the root of the `base` repository. You need CMake 3.19 or later, C++20 with exceptions enabled, and a standard library providing `std::format`. The default build downloads no dependencies and does not link Abseil. If your standard library lacks `std::format`, use `-DBASE_USE_FMT=ON` with an installed fmt CMake package. Tests, examples and microbenchmarks (`BASE_BUILD_BENCHMARKS`) are off by default.
+
+### Migration from Abseil
+
+Public results now use `base::Status` / `base::StatusOr<T>`; include `base/status.h` / `base/statusor.h`. They implement the operations needed by this library, not Abseil's complete API (no payloads). `StatusOr::value()` throws `std::logic_error` on error; invalid `*` / `->` always terminates. Rebuild dependent code after updating its types and includes.
+
+Pass callbacks directly to the forwarding-reference APIs. Tasks invoke their stored callable as an rvalue; reusable timers and execution hooks invoke it as an lvalue. Rvalues move into the concrete node once; copyable lvalues copy once. Move-only captures are supported without an intermediate erased callable allocation. The former `EventLoop::Task` and `TimerCallback` aliases are removed.
+
+Logging uses `base/logging.h`. Install an application-owned `base::Logger` with `base::SetLogger()` before starting workers, or leave it unset to disable logs. Registration must not race logging. `LOGT/D/I/W/E`, per-call-site rate limits and once-only messages honor the sink filter; failed checks and fatal errors terminate even without a sink. See [the example sink](examples/console_logger.h).
+
+The five socket registries use `base::flat_hash_map<Key, T, Hash, Eq, Allocator>`. It supports general copyable keys, movable values, transparent lookup, copying, allocator propagation, node extraction/merge, and the usual Abseil-style access/insertion/erasure/capacity interfaces. Its defaults use standard-library hashing (with transparent string lookup), not the `absl::Hash` customization framework. Growth and tombstone cleanup invalidate references and iterators. Small-object storage, in-place tombstone cleanup, randomized per-table seeds and Abseil-specific diagnostics are intentionally omitted. See the [compatibility notes](FLAT_HASH_MAP.md) for contracts and remaining differences. Selected Swiss-table primitives and errno mappings were adapted from Abseil; [copyright notices and the Apache license](third_party/abseil/NOTICE) are retained. There is no Abseil build or runtime dependency.
 
 ### Windows (PowerShell, Visual Studio 2022)
 

@@ -1,9 +1,9 @@
-#include "base/event_loop.h"
-#include "base/examples/support.h"
-
 #include <deque>
 #include <functional>
 #include <string>
+
+#include "base/event_loop.h"
+#include "base/examples/support.h"
 
 namespace {
 using base::examples::Check;
@@ -111,6 +111,7 @@ class Endpoint : public base::SocketEventListener {
 }  // namespace
 
 int main(int argc, char** argv) {
+  base::examples::InstallConsoleLogger();
   const int rounds = argc > 1 ? std::stoi(argv[1]) : 500;
   Check(rounds > 0, "positive rounds required");
   base::examples::Network network;
@@ -130,7 +131,7 @@ int main(int argc, char** argv) {
     Check(message.sequence == received++, "client sequence/loss");
     rtt.Add(loop->clock().Now().ToMicroseconds() - message.sent_us);
   };
-  Check(absl::IsFailedPrecondition(
+  Check(base::IsFailedPrecondition(
             loop->RearmSocket(client.socket.fd, base::kSocketEventReadable)),
         "ET backend rejects rearm");
   auto timer = loop->CreateTimer([&] { ++ticks; });

@@ -1,23 +1,19 @@
-#include "base/tests/test_support.h"
-
 #include <pthread.h>
 #include <signal.h>
 
 #include <thread>
 
-#include "absl/time/clock.h"
+#include "base/tests/test_support.h"
 
 namespace {
 volatile sig_atomic_t interrupted = 0;
-void OnSignal(int) {
-  interrupted = 1;
-}
+void OnSignal(int) { interrupted = 1; }
 
 void WaitTransitions() {
   auto loop = NewLoop();
   for (int i = 0; i < 32; ++i) {
-    // Wake before a long native timer expires, then replace it with an
-    // indefinite wait. Neither the old arm nor a zero poll may lose the wake.
+    // Wake before a long relative timeout expires, then use an indefinite
+    // wait. Neither the timeout transition nor a zero poll may lose the wake.
     std::thread first([&] {
       SleepFor(base::TimeDelta::FromMilliseconds(1));
       loop->WakeUp();
@@ -46,7 +42,8 @@ void WaitTransitions() {
 }
 
 void InterruptedWait() {
-  struct sigaction action{}, previous{};
+  struct sigaction action {
+  }, previous{};
   action.sa_handler = OnSignal;
   sigemptyset(&action.sa_mask);
   REQUIRE(sigaction(SIGUSR1, &action, &previous) == 0);

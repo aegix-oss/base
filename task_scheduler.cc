@@ -4,7 +4,7 @@
 #include <iterator>
 #include <utility>
 
-#include "absl/log/absl_check.h"
+#include "base/check.h"
 
 namespace base {
 namespace internal {
@@ -38,8 +38,7 @@ void* TaskAllocationCache::Allocate(size_t size, size_t alignment) {
   return block;
 }
 
-void TaskAllocationCache::Deallocate(void* block,
-                                     size_t size,
+void TaskAllocationCache::Deallocate(void* block, size_t size,
                                      size_t alignment) {
   if (std::this_thread::get_id() == owner_ && caching_) {
     constexpr size_t max_cached_bytes = 1024 * 1024;
@@ -56,7 +55,7 @@ void TaskAllocationCache::Deallocate(void* block,
 }
 
 void TaskAllocationCache::StopCaching() {
-  ABSL_CHECK(std::this_thread::get_id() == owner_);
+  BASE_CHECK(std::this_thread::get_id() == owner_);
   caching_ = false;
   while (free_) {
     auto* block = free_;
@@ -73,9 +72,7 @@ void TaskAllocationCache::Release() {
   }
 }
 
-SchedulerLifetime::~SchedulerLifetime() {
-  delayed_allocations->Release();
-}
+SchedulerLifetime::~SchedulerLifetime() { delayed_allocations->Release(); }
 
 TaskScheduler::TaskScheduler(const Clock& clock)
     : clock_(clock), lifetime_(std::make_shared<SchedulerLifetime>()) {
@@ -111,20 +108,6 @@ TaskScheduler::~TaskScheduler() {
       task->ClearCallback();
     }
   }
-}
-
-std::shared_ptr<ScheduledTask> TaskScheduler::Post(
-    absl::AnyInvocable<void() &&> callback,
-    base::TimeDelta delay) {
-  return Post<absl::AnyInvocable<void() &&>>(std::move(callback), delay);
-}
-
-std::shared_ptr<ScheduledTask> TaskScheduler::MakeTimer(
-    absl::AnyInvocable<void()> callback) {
-  CheckOwner();
-  auto task = std::make_shared<ReusableTimerTask>(std::move(callback));
-  task->lifetime = lifetime_;
-  return task;
 }
 
 void TaskScheduler::SetDeadline(const std::shared_ptr<ScheduledTask>& task,
@@ -169,7 +152,7 @@ void TaskScheduler::Cancel(ScheduledTask& task) {
 
 uint64_t TaskScheduler::BeginTurn() {
   CheckOwner();
-  ABSL_CHECK(owner_task_batch_.empty() && submitted_task_batch_.empty());
+  BASE_CHECK(owner_task_batch_.empty() && submitted_task_batch_.empty());
   uint64_t cutoff = sequence();
   if (!submissions_pending_.load(std::memory_order_relaxed)) {
     // A producer announces ingress before allocating its sequence. The release
@@ -241,8 +224,7 @@ void TaskScheduler::RunTasksAfterWait() {
   RunTasks();
 }
 
-void TaskScheduler::TakeReady(Timestamp now,
-                              uint64_t cutoff,
+void TaskScheduler::TakeReady(Timestamp now, uint64_t cutoff,
                               std::vector<ReadyTask>& ready) {
   CheckOwner();
   ready.clear();
@@ -354,14 +336,10 @@ void TaskScheduler::Stop() {
   owner_tasks_.clear();
 }
 
-void TaskScheduler::CheckOwner() const {
-  ABSL_CHECK(IsOwner());
-}
+void TaskScheduler::CheckOwner() const { BASE_CHECK(IsOwner()); }
 
 std::shared_ptr<ScheduledTask> TaskScheduler::Submit(
-    std::shared_ptr<ScheduledTask> task,
-    base::TimeDelta delay,
-    bool owner) {
+    std::shared_ptr<ScheduledTask> task, base::TimeDelta delay, bool owner) {
   if (!accepting()) {
     return nullptr;
   }
@@ -407,7 +385,7 @@ uint64_t TaskScheduler::NextSequence() {
   // counter, still protects producer-written task fields.
   const uint64_t value = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   // Wrapping would break both FIFO merges and cutoff comparisons.
-  ABSL_CHECK_NE(value, UINT64_MAX);
+  BASE_CHECK_NE(value, UINT64_MAX);
   return value;
 }
 

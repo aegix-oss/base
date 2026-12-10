@@ -15,6 +15,10 @@ foreach(name IN ITEMS
     buffer_pool
     byte_io
     dispatch_completions
+    flat_hash_map
+    flat_hash_map_api
+    logging
+    status
     event_loop
     execution
     native_queue
@@ -23,6 +27,15 @@ foreach(name IN ITEMS
     time_delta
 )
   add_base_test(base_${name} ${name} 30)
+endforeach()
+add_base_test(base_flat_hash_map_portable flat_hash_map 30)
+target_compile_definitions(base_flat_hash_map_portable_test PRIVATE BASE_FLAT_HASH_MAP_PORTABLE=1)
+add_base_test(base_flat_hash_map_api_portable flat_hash_map_api 30)
+target_compile_definitions(base_flat_hash_map_api_portable_test PRIVATE BASE_FLAT_HASH_MAP_PORTABLE=1)
+foreach(mode IN ITEMS missing filtered fatal status)
+  add_test(NAME base_termination_${mode}
+    COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:base_logging_test>
+      -DMODE=${mode} -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_termination.cmake)
 endforeach()
 add_base_test(base_task_stability task_stability 60)
 add_test(NAME base_clock_sync COMMAND base_event_loop_test sync)

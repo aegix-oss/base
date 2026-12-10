@@ -22,7 +22,7 @@
   } while (0)
 
 // Failure injection belongs to the test, not the allocator's production path.
-static absl::optional<size_t> arrays_before_failure;
+static std::optional<size_t> arrays_before_failure;
 void* operator new[](size_t size, const std::nothrow_t&) noexcept {
   if (arrays_before_failure) {
     if (*arrays_before_failure == 0) {
@@ -120,7 +120,7 @@ void TestGrowthAndOptional() {
         update.count == Parameter::kAccepted);
   CHECK(pool.block_count() == 7);
   CHECK(pool.Update(4, 12 * 1024).state == State::kNoChange);
-  CHECK(pool.Update(absl::nullopt, 0).state == State::kNoChange);
+  CHECK(pool.Update(std::nullopt, 0).state == State::kNoChange);
   CHECK(pool.Update(7).state == State::kComplete);
 }
 
@@ -129,7 +129,7 @@ void TestFailuresAndOversize() {
   BufferPool partial(5, 24);
   CHECK(partial.valid() && partial.block_count() == 2 &&
         partial.min_block_count() == 5);
-  arrays_before_failure = absl::nullopt;
+  arrays_before_failure = std::nullopt;
   CHECK(partial.Maintain(4) == State::kComplete);
 
   BufferPool pool(0, 128);
@@ -144,7 +144,7 @@ void TestFailuresAndOversize() {
   pool.Release(std::move(a));
   pool.Release(std::move(tail));
   CHECK(pool.Maintain(4) == State::kAllocationFailed);
-  arrays_before_failure = absl::nullopt;
+  arrays_before_failure = std::nullopt;
   CHECK(pool.Maintain(4) == State::kComplete && pool.block_count() == 3);
   auto ordinary = pool.Acquire(10);
   auto huge = pool.Acquire(1000);
@@ -182,10 +182,10 @@ void TestMixedLifetimes() {
       frames.push_back({std::move(allocation), value});
     }
     if (i == 400) {
-      pool.Update(absl::nullopt, 4800);
+      pool.Update(std::nullopt, 4800);
     }
     if (i == 800) {
-      pool.Update(absl::nullopt, 9600);
+      pool.Update(std::nullopt, 9600);
     }
     pool.Maintain(2);
     for (const auto& frame : frames) {

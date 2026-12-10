@@ -5,8 +5,8 @@
 #include <cstring>
 #include <type_traits>
 
-#include "absl/log/absl_log.h"
-#include "absl/status/status.h"
+#include "base/logging.h"
+#include "base/status.h"
 
 namespace base {
 namespace internal {
@@ -19,19 +19,19 @@ namespace internal {
 // context referenced by another undispatched event in this batch. The event
 // pointer itself borrows the caller's batch storage and must not be retained.
 template <typename Completion, typename Event, typename ContextFor>
-absl::Status DispatchCompletions(Event* events,
+base::Status DispatchCompletions(Event* events,
                                  size_t count,
                                  ContextFor context_for) {
   static_assert(std::is_standard_layout<Completion>::value,
                 "native completion prefix must have a stable layout");
-  absl::Status result;
+  base::Status result;
   for (size_t i = 0; i < count; ++i) {
     const void* context = context_for(events[i]);
     if (!context) {
-      ABSL_LOG_EVERY_N_SEC(ERROR, 5)
-          << "DispatchCompletions skipping entry " << i << '/' << count
-          << ": missing context";
-      result.Update(absl::InvalidArgumentError("completion without context"));
+      BASE_LOG_EVERY_N_SEC(
+          Error, 5, "DispatchCompletions skipping entry {}/{}: missing context",
+          i, count);
+      result.Update(base::InvalidArgumentError("completion without context"));
       continue;
     }
     decltype(Completion::callback) callback = nullptr;
@@ -44,10 +44,11 @@ absl::Status DispatchCompletions(Event* events,
         static_cast<const char*>(context) + offsetof(Completion, callback),
         sizeof(callback));
     if (!callback) {
-      ABSL_LOG_EVERY_N_SEC(ERROR, 5)
-          << "DispatchCompletions skipping entry " << i << '/' << count
-          << ": missing callback";
-      result.Update(absl::InvalidArgumentError("completion without callback"));
+      BASE_LOG_EVERY_N_SEC(
+          Error, 5,
+          "DispatchCompletions skipping entry {}/{}: missing callback", i,
+          count);
+      result.Update(base::InvalidArgumentError("completion without callback"));
       continue;
     }
     callback(&events[i]);

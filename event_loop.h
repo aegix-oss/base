@@ -8,13 +8,11 @@
 #include <utility>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
-#include "absl/functional/any_invocable.h"
-#include "absl/status/status.h"
-#include "absl/status/statusor.h"
-#include "absl/time/time.h"
 #include "base/clock.h"
+#include "base/flat_hash_map.h"
 #include "base/scoped_task.h"
+#include "base/status.h"
+#include "base/statusor.h"
 #include "base/task_scheduler.h"
 #include "base/timer.h"
 
@@ -39,7 +37,6 @@ inline constexpr SocketFd kInvalidSocketFd = static_cast<SocketFd>(-1);
 inline constexpr SocketEventMask kSocketEventReadable = 0x01;
 inline constexpr SocketEventMask kSocketEventWritable = 0x02;
 inline constexpr SocketEventMask kSocketEventError = 0x04;
-using Task = absl::AnyInvocable<void() &&>;
 
 class EventLoop;
 
@@ -76,49 +73,82 @@ class EventLoop {
   // retain it on the owner or call Detach() for fire-and-forget work. Producer
   // threads must detach or transfer their handles to the owner for
   // cancellation.
-  [[nodiscard]] ScopedTask PostTask(Task callback);
+  [[nodiscard]] ScopedTask PostTask(std::nullptr_t) {
+    return RejectEmptyTask();
+  }
+
+  [[nodiscard]] ScopedTask PostDelayedTask(std::nullptr_t, TimeDelta) {
+    return RejectEmptyTask();
+  }
   // Nonpositive delays use the ordinary task queue. Positive delays use the
   // loop clock and the shared timer heap; they do not guarantee exact delivery
   // at the requested time. Ordinary tasks and due timers have separate phases.
-  [[nodiscard]] ScopedTask PostDelayedTask(Task callback,
-                                           base::TimeDelta delay);
   // Preserve concrete callable storage so its capture and task node can share
-  // one allocation. Already type-erased Task arguments retain the overload
-  // above; forwarding cannot remove allocations made before the API call.
-  template <typename Callback,
-            std::enable_if_t<
-                !std::is_same_v<std::decay_t<Callback>, Task> &&
-                    std::is_invocable_r_v<void, std::decay_t<Callback>&&>,
-                int> = 0>
+  // one allocation. No intermediate callable wrapper is constructed.
+  template <class Callback>
+    requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
+             std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
   [[nodiscard]] ScopedTask PostTask(Callback&& callback) {
     return PostDelayedTask(std::forward<Callback>(callback),
                            base::TimeDelta::Zero());
   }
-  template <typename Callback,
-            std::enable_if_t<
-                !std::is_same_v<std::decay_t<Callback>, Task> &&
-                    std::is_invocable_r_v<void, std::decay_t<Callback>&&>,
-                int> = 0>
+
+  template <class Callback>
+    requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
+             std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
   [[nodiscard]] ScopedTask PostDelayedTask(Callback&& callback,
                                            base::TimeDelta delay) {
     if (internal::IsEmptyCallback(callback)) {
-      return PostDelayedTask(Task{}, delay);
+      return RejectEmptyTask();
     }
     return FinishPost(scheduler_.Post(std::forward<Callback>(callback), delay));
   }
+
   // Owner only. Creates an initially unset, reusable one-shot timer. Its node
   // shares deadline ordering with delayed tasks, but retains its callback after
   // firing or Cancel() so it can be scheduled again without rebuilding it.
-  [[nodiscard]] absl::StatusOr<std::unique_ptr<Timer>> CreateTimer(
-      TimerCallback callback);
+  [[nodiscard]] StatusOr<std::unique_ptr<Timer>> CreateTimer(std::nullptr_t) {
+    return ValidateTimer(true);
+  }
+  
+  template <class Callback>
+    requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
+             std::is_invocable_r_v<void, std::decay_t<Callback>&>)
+  [[nodiscard]] base::StatusOr<std::unique_ptr<Timer>> CreateTimer(
+      Callback&& callback) {
+    auto status = ValidateTimer(internal::IsEmptyCallback(callback));
+    if (!status.ok()) {
+      internal::DiscardCallback(std::forward<Callback>(callback));
+      return status;
+    }
+    return std::unique_ptr<Timer>(
+        new Timer(scheduler_.MakeTimer(std::forward<Callback>(callback))));
+  }
   // Owner-only protocol progress hook, called before and after the native wait
   // in a successful RunOnce. The result is a wait hint measured from callback
   // entry, not a throttle on subsequent invocations: zero requests no blocking,
   // infinity adds no deadline, and negative values are logged/clamped to zero.
   // Registration returns a nonzero ID. Callbacks may register/unregister hooks;
   // a newly registered hook is excluded from the current execution snapshot.
-  [[nodiscard]] absl::StatusOr<uint64_t> RegisterExecution(
-      absl::AnyInvocable<base::TimeDelta()> callback);
+  [[nodiscard]] StatusOr<uint64_t> RegisterExecution(std::nullptr_t) {
+    return ValidateExecution(true);
+  }
+  template <class Callback>
+    requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
+             std::is_invocable_r_v<TimeDelta, std::decay_t<Callback>&>)
+  [[nodiscard]] base::StatusOr<uint64_t> RegisterExecution(
+      Callback&& callback) {
+    auto status = ValidateExecution(internal::IsEmptyCallback(callback));
+    if (!status.ok()) {
+      internal::DiscardCallback(std::forward<Callback>(callback));
+      return status;
+    }
+    const auto id = next_execution_id_++;
+    execution_registrations_.push_back(
+        std::make_shared<ExecutionRegistrationImpl<std::decay_t<Callback>>>(
+            id, std::forward<Callback>(callback)));
+    return id;
+  }
   // Returns false for an unknown ID. A running callback remains alive through
   // its return even when it unregisters itself.
   bool UnregisterExecution(uint64_t id);
@@ -128,18 +158,18 @@ class EventLoop {
   virtual bool SupportsEdgeTriggered() const = 0;
   // Owner only; the caller owns the socket and listener. Unregister before
   // closing the socket or destroying the listener. Callbacks may unregister.
-  absl::Status RegisterSocket(SocketFd fd,
+  base::Status RegisterSocket(SocketFd fd,
                               SocketEventMask events,
                               SocketEventListener* listener);
   // Invalidates the listener before removing the native watch. Late events
   // cannot target a later registration that happens to reuse the same fd.
-  absl::Status UnregisterSocket(SocketFd fd);
+  base::Status UnregisterSocket(SocketFd fd);
   // For non-ET backends, restore the supplied interest bits without clearing
   // other armed bits. ET backends reject this with FailedPrecondition.
-  absl::Status RearmSocket(SocketFd fd, SocketEventMask events);
+  base::Status RearmSocket(SocketFd fd, SocketEventMask events);
   // Merge synthetic event bits for later delivery. Never invokes the listener
   // inline; calls made during dispatch are deferred to a later RunOnce.
-  absl::Status ArtificiallyNotifyEvent(SocketFd fd, SocketEventMask events);
+  base::Status ArtificiallyNotifyEvent(SocketFd fd, SocketEventMask events);
 
   // Run an ordinary-task snapshot, due timers and protocol progress, then poll
   // native I/O and dispatch sockets, followed by due timers/progress again.
@@ -154,7 +184,7 @@ class EventLoop {
   // max_wait bounds the native wait deadline, not total callback execution
   // time. Nested calls and negative waits are rejected. Callbacks must not
   // throw or destroy the loop; they run synchronously on the creating thread.
-  absl::Status RunOnce(base::TimeDelta max_wait = base::TimeDelta::Infinite());
+  base::Status RunOnce(base::TimeDelta max_wait = base::TimeDelta::Infinite());
   // Thread-safe, coalesced notification. Waking does not itself run any task;
   // the owner must continue calling RunOnce to observe newly submitted work.
   virtual void WakeUp() = 0;
@@ -175,18 +205,18 @@ class EventLoop {
   // Block/poll until an absolute loop-clock deadline or native activity. Zero
   // means poll, infinity means no deadline. Native callbacks are dispatched
   // here; socket listeners are deferred to the common dispatch phase.
-  virtual absl::Status Wait(Timestamp deadline) = 0;
+  virtual base::Status Wait(Timestamp deadline) = 0;
   // Backend watch hooks receive a unique registration ID. Store it with the
   // native context and return it through NotifySocketEvent; fd alone is not a
   // safe identity after close/reuse. These hooks must not call listeners
   // inline.
-  virtual absl::Status AddSocketWatch(SocketFd fd,
+  virtual base::Status AddSocketWatch(SocketFd fd,
                                       uint64_t id,
                                       SocketEventMask events) = 0;
-  virtual absl::Status UpdateSocketWatch(SocketFd fd,
+  virtual base::Status UpdateSocketWatch(SocketFd fd,
                                          uint64_t id,
                                          SocketEventMask events);
-  virtual absl::Status RemoveSocketWatch(SocketFd fd, uint64_t id) = 0;
+  virtual base::Status RemoveSocketWatch(SocketFd fd, uint64_t id) = 0;
   // Owner-only ingress from a native watch; stale IDs and unarmed bits are
   // filtered before readiness is merged into the pending notification queue.
   void NotifySocketEvent(SocketFd fd, uint64_t id, SocketEventMask events);
@@ -199,16 +229,32 @@ class EventLoop {
   void QueueSocketEvent(const std::shared_ptr<SocketRegistration>& registration,
                         SocketEventMask events);
   void PrepareArtificialEvents();
-  absl::Status DispatchSocketEvents();
+  base::Status DispatchSocketEvents();
 
  private:
   ScopedTask FinishPost(std::shared_ptr<internal::ScheduledTask> task);
+  ScopedTask RejectEmptyTask();
+  Status ValidateTimer(bool empty);
+  Status ValidateExecution(bool empty);
 
   struct ExecutionRegistration {
     uint64_t id;
-    absl::AnyInvocable<base::TimeDelta()> callback;
+    TimeDelta (*invoke)(ExecutionRegistration*);
     bool active = true;
     Timestamp deadline;
+  };
+  template <class Callback>
+  struct ExecutionRegistrationImpl : ExecutionRegistration {
+    template <class F>
+    ExecutionRegistrationImpl(uint64_t id, F&& value)
+        : ExecutionRegistration{
+              id,
+              [](ExecutionRegistration* entry) {
+                return std::invoke(
+                    static_cast<ExecutionRegistrationImpl*>(entry)->callback);
+              }},
+          callback(std::forward<F>(value)) {}
+    Callback callback;
   };
   std::vector<std::shared_ptr<ExecutionRegistration>> execution_registrations_;
   // Keeps callbacks alive while they register or unregister executions.
@@ -233,7 +279,7 @@ class EventLoop {
     std::shared_ptr<SocketRegistration> registration;
     SocketEventMask events;
   };
-  absl::flat_hash_map<SocketFd, std::shared_ptr<SocketRegistration>> sockets_;
+  base::flat_hash_map<SocketFd, std::shared_ptr<SocketRegistration>> sockets_;
   // Queue ownership keeps registration metadata alive after UnregisterSocket;
   // active/listener decide whether delivery is still legal. Queued flags avoid
   // one queue entry per repeated notification of the same registration.
@@ -252,11 +298,11 @@ class EventLoop {
 
 // Construct and initialize the host platform event loop on its owner thread.
 // Partial initialization failures clean up through the derived destructor.
-absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
+base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
     const Clock& clock = *Clock::Get());
 #if defined(_WIN32)
 // Explicit selection; never silently fall back to a different event loop type.
-absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
+base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
     EventLoopType type,
     const Clock& clock = *Clock::Get());
 #endif

@@ -3,7 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include "absl/strings/string_view.h"
+#include <string_view>
 
 namespace base {
 
@@ -18,7 +18,7 @@ namespace base {
 class ByteReader {
  public:
   // Borrows the view's bytes; does not extend the underlying buffer lifetime.
-  explicit ByteReader(absl::string_view data)
+  explicit ByteReader(std::string_view data)
       : ByteReader(data.data(), data.size()) {}
   // Borrows len bytes. A null pointer is valid only when len is zero.
   ByteReader(const char* data, size_t len) : data_(data), size_(len) {}
@@ -120,15 +120,15 @@ class ByteReader {
   // A zero-size view retains the current input pointer unless input is null.
   // Insufficient input preserves the output view and moves the cursor to the
   // end, returning false.
-  bool ReadStringPiece(absl::string_view* result, size_t size);
+  bool ReadStringPiece(std::string_view* result, size_t size);
   // Skips size bytes forward. Oversized skips return false and move to the end.
   bool Seek(size_t size);
   // Borrows the unread suffix without advancing; empty input is supported.
   // At the end, retains the input's end pointer unless input is null.
-  absl::string_view PeekRemainingPayload() const;
+  std::string_view PeekRemainingPayload() const;
   // Borrows the unread suffix and advances to the end.
   // Preserves the same empty-view pointer semantics as PeekRemainingPayload.
-  absl::string_view ReadRemainingPayload();
+  std::string_view ReadRemainingPayload();
   // Returns the number of unread bytes. After failure this is zero except when
   // ReadVarInt62 failed with a nonempty truncated encoding.
   size_t BytesRemaining() const { return size_ - position_; }

@@ -41,13 +41,13 @@ bool ByteReader::ReadBytes(void* output, size_t size) {
   return true;
 }
 
-bool ByteReader::ReadStringPiece(absl::string_view* output, size_t size) {
+bool ByteReader::ReadStringPiece(std::string_view* output, size_t size) {
   if (size > BytesRemaining()) {
     position_ = size_;
     return false;
   }
-  *output = data_ == nullptr ? absl::string_view()
-                             : absl::string_view(data_ + position_, size);
+  *output = data_ == nullptr ? std::string_view()
+                             : std::string_view(data_ + position_, size);
   position_ += size;
   return true;
 }
@@ -61,13 +61,13 @@ bool ByteReader::Seek(size_t size) {
   return true;
 }
 
-absl::string_view ByteReader::PeekRemainingPayload() const {
+std::string_view ByteReader::PeekRemainingPayload() const {
   return data_ == nullptr
-             ? absl::string_view()
-             : absl::string_view(data_ + position_, BytesRemaining());
+             ? std::string_view()
+             : std::string_view(data_ + position_, BytesRemaining());
 }
 
-absl::string_view ByteReader::ReadRemainingPayload() {
+std::string_view ByteReader::ReadRemainingPayload() {
   const auto remaining = PeekRemainingPayload();
   position_ = size_;
   return remaining;

@@ -4,8 +4,8 @@
 #include <utility>
 #include <vector>
 
-#include "absl/log/absl_check.h"
-#include "absl/log/absl_log.h"
+#include "base/check.h"
+#include "base/logging.h"
 #if defined(_WIN32)
 #include "base/iocp_event_loop.h"
 #include "base/wfmo_event_loop.h"
@@ -37,60 +37,47 @@ EventLoop::EventLoop(const Clock& clock) : clock_(clock), scheduler_(clock) {}
 
 EventLoop::~EventLoop() {
   scheduler_.CheckOwner();
-  ABSL_CHECK(!running_);
-  ABSL_CHECK(sockets_.empty());
+  BASE_CHECK(!running_);
+  BASE_CHECK(sockets_.empty());
   StopAcceptingTasks();
 }
 
-ScopedTask EventLoop::PostTask(Task callback) {
-  return PostDelayedTask(std::move(callback), base::TimeDelta::Zero());
+ScopedTask EventLoop::RejectEmptyTask() {
+  BASE_LOG_EVERY_N_SEC(Warning, 5,
+                       "EventLoop::PostDelayedTask rejected an empty task");
+  return {};
 }
 
-ScopedTask EventLoop::PostDelayedTask(Task callback, base::TimeDelta delay) {
-  if (!callback) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "EventLoop::PostDelayedTask rejected an empty task";
-    return {};
-  }
-  return FinishPost(scheduler_.Post(std::move(callback), delay));
-}
-
-absl::StatusOr<std::unique_ptr<Timer>> EventLoop::CreateTimer(
-    TimerCallback callback) {
+Status EventLoop::ValidateTimer(bool empty) {
   scheduler_.CheckOwner();
-  if (!callback) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "EventLoop::CreateTimer rejected an empty callback";
-    return absl::InvalidArgumentError("empty timer callback");
+  if (empty) {
+    BASE_LOG_EVERY_N_SEC(Warning, 5,
+                         "EventLoop::CreateTimer rejected an empty callback");
+    return base::InvalidArgumentError("empty timer callback");
   }
   if (!scheduler_.accepting()) {
-    ABSL_VLOG(1) << "EventLoop::CreateTimer rejected: loop stopped";
-    return absl::FailedPreconditionError("loop stopped");
+    LOGD("EventLoop::CreateTimer rejected: loop stopped");
+    return base::FailedPreconditionError("loop stopped");
   }
-  return std::unique_ptr<Timer>(
-      new Timer(scheduler_.MakeTimer(std::move(callback))));
+  return OkStatus();
 }
 
-absl::StatusOr<uint64_t> EventLoop::RegisterExecution(
-    absl::AnyInvocable<base::TimeDelta()> callback) {
+Status EventLoop::ValidateExecution(bool empty) {
   scheduler_.CheckOwner();
-  if (!callback) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "EventLoop::RegisterExecution rejected an empty callback";
-    return absl::InvalidArgumentError("empty execution callback");
+  if (empty) {
+    BASE_LOG_EVERY_N_SEC(
+        Warning, 5, "EventLoop::RegisterExecution rejected an empty callback");
+    return base::InvalidArgumentError("empty execution callback");
   }
   if (!scheduler_.accepting()) {
-    ABSL_VLOG(1) << "EventLoop::RegisterExecution rejected: loop stopped";
-    return absl::FailedPreconditionError("loop stopped");
+    LOGD("EventLoop::RegisterExecution rejected: loop stopped");
+    return base::FailedPreconditionError("loop stopped");
   }
   if (next_execution_id_ == 0) {
-    ABSL_LOG_EVERY_N_SEC(ERROR, 5) << "EventLoop execution IDs exhausted";
-    return absl::ResourceExhaustedError("execution IDs exhausted");
+    BASE_LOG_EVERY_N_SEC(Error, 5, "EventLoop execution IDs exhausted");
+    return base::ResourceExhaustedError("execution IDs exhausted");
   }
-  const auto id = next_execution_id_++;
-  execution_registrations_.push_back(std::make_shared<ExecutionRegistration>(
-      ExecutionRegistration{id, std::move(callback), true, Timestamp::Zero()}));
-  return id;
+  return OkStatus();
 }
 
 bool EventLoop::UnregisterExecution(uint64_t id) {
@@ -99,7 +86,7 @@ bool EventLoop::UnregisterExecution(uint64_t id) {
                          execution_registrations_.end(),
                          [id](const auto& entry) { return entry->id == id; });
   if (it == execution_registrations_.end()) {
-    ABSL_VLOG(1) << "EventLoop::UnregisterExecution: unknown id=" << id;
+    LOGD("EventLoop::UnregisterExecution: unknown id={}", id);
     return false;
   }
   (*it)->active = false;
@@ -107,30 +94,30 @@ bool EventLoop::UnregisterExecution(uint64_t id) {
   return true;
 }
 
-absl::Status EventLoop::RegisterSocket(SocketFd fd,
+base::Status EventLoop::RegisterSocket(SocketFd fd,
                                        SocketEventMask events,
                                        SocketEventListener* listener) {
   scheduler_.CheckOwner();
   if (!ValidSocket(fd) || !ValidSocketEvents(events) || !listener) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "EventLoop::RegisterSocket invalid arguments: fd=" << fd
-        << " events=" << static_cast<unsigned>(events)
-        << " has_listener=" << (listener != nullptr);
-    return absl::InvalidArgumentError("invalid socket registration");
+    BASE_LOG_EVERY_N_SEC(Warning, 5,
+                         "EventLoop::RegisterSocket invalid arguments: fd={} "
+                         "events={} has_listener={}",
+                         fd, static_cast<unsigned>(events),
+                         (listener != nullptr));
+    return base::InvalidArgumentError("invalid socket registration");
   }
   if (!scheduler_.accepting()) {
-    ABSL_VLOG(1) << "EventLoop::RegisterSocket rejected: loop stopped, fd="
-                 << fd;
-    return absl::FailedPreconditionError("loop stopped");
+    LOGD("EventLoop::RegisterSocket rejected: loop stopped, fd={}", fd);
+    return base::FailedPreconditionError("loop stopped");
   }
   if (sockets_.contains(fd)) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "EventLoop::RegisterSocket already registered: fd=" << fd;
-    return absl::AlreadyExistsError("socket already registered");
+    BASE_LOG_EVERY_N_SEC(
+        Warning, 5, "EventLoop::RegisterSocket already registered: fd={}", fd);
+    return base::AlreadyExistsError("socket already registered");
   }
   if (next_socket_id_ == 0) {
-    ABSL_LOG_EVERY_N_SEC(ERROR, 5) << "EventLoop socket IDs exhausted";
-    return absl::ResourceExhaustedError("socket IDs exhausted");
+    BASE_LOG_EVERY_N_SEC(Error, 5, "EventLoop socket IDs exhausted");
+    return base::ResourceExhaustedError("socket IDs exhausted");
   }
   const uint64_t id = next_socket_id_++;
   auto registration = std::make_shared<SocketRegistration>(
@@ -138,20 +125,20 @@ absl::Status EventLoop::RegisterSocket(SocketFd fd,
   sockets_.emplace(fd, registration);
   const auto status = AddSocketWatch(fd, id, events);
   if (!status.ok()) {
-    ABSL_VLOG(1) << "EventLoop::RegisterSocket rolling back fd=" << fd
-                 << " id=" << id << ": " << status;
+    LOGD("EventLoop::RegisterSocket rolling back fd={} id={}: {}", fd, id,
+         status.ToString());
     registration->active = false;
     sockets_.erase(fd);
   }
   return status;
 }
 
-absl::Status EventLoop::UnregisterSocket(SocketFd fd) {
+base::Status EventLoop::UnregisterSocket(SocketFd fd) {
   scheduler_.CheckOwner();
   auto it = sockets_.find(fd);
   if (it == sockets_.end()) {
-    ABSL_VLOG(1) << "EventLoop::UnregisterSocket: unknown fd=" << fd;
-    return absl::NotFoundError("socket not registered");
+    LOGD("EventLoop::UnregisterSocket: unknown fd={}", fd);
+    return base::NotFoundError("socket not registered");
   }
   const auto registration = it->second;
   registration->active = false;
@@ -162,28 +149,28 @@ absl::Status EventLoop::UnregisterSocket(SocketFd fd) {
   return RemoveSocketWatch(fd, registration->id);
 }
 
-absl::Status EventLoop::RearmSocket(SocketFd fd, SocketEventMask events) {
+base::Status EventLoop::RearmSocket(SocketFd fd, SocketEventMask events) {
   scheduler_.CheckOwner();
   if (!ValidSocketEvents(events)) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "EventLoop::RearmSocket invalid events="
-        << static_cast<unsigned>(events) << " fd=" << fd;
-    return absl::InvalidArgumentError("invalid socket events");
+    BASE_LOG_EVERY_N_SEC(Warning, 5,
+                         "EventLoop::RearmSocket invalid events={} fd={}",
+                         static_cast<unsigned>(events), fd);
+    return base::InvalidArgumentError("invalid socket events");
   }
   auto it = sockets_.find(fd);
   if (it == sockets_.end()) {
-    ABSL_VLOG(1) << "EventLoop::RearmSocket: unknown fd=" << fd;
-    return absl::NotFoundError("socket not registered");
+    LOGD("EventLoop::RearmSocket: unknown fd={}", fd);
+    return base::NotFoundError("socket not registered");
   }
   if (SupportsEdgeTriggered()) {
-    ABSL_VLOG(1) << "EventLoop::RearmSocket rejected for ET backend: fd=" << fd;
-    return absl::FailedPreconditionError(
+    LOGD("EventLoop::RearmSocket rejected for ET backend: fd={}", fd);
+    return base::FailedPreconditionError(
         "edge-triggered sockets do not require rearming");
   }
   auto& registration = *it->second;
   const SocketEventMask armed = registration.armed | events;
   if (armed == registration.armed) {
-    return absl::OkStatus();
+    return base::OkStatus();
   }
   const auto status = UpdateSocketWatch(fd, registration.id, armed);
   if (status.ok()) {
@@ -192,19 +179,20 @@ absl::Status EventLoop::RearmSocket(SocketFd fd, SocketEventMask events) {
   return status;
 }
 
-absl::Status EventLoop::ArtificiallyNotifyEvent(SocketFd fd,
+base::Status EventLoop::ArtificiallyNotifyEvent(SocketFd fd,
                                                 SocketEventMask events) {
   scheduler_.CheckOwner();
   if (!ValidSocketEvents(events)) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "EventLoop::ArtificiallyNotifyEvent invalid events="
-        << static_cast<unsigned>(events) << " fd=" << fd;
-    return absl::InvalidArgumentError("invalid socket events");
+    BASE_LOG_EVERY_N_SEC(
+        Warning, 5,
+        "EventLoop::ArtificiallyNotifyEvent invalid events={} fd={}",
+        static_cast<unsigned>(events), fd);
+    return base::InvalidArgumentError("invalid socket events");
   }
   auto it = sockets_.find(fd);
   if (it == sockets_.end()) {
-    ABSL_VLOG(1) << "EventLoop::ArtificiallyNotifyEvent: unknown fd=" << fd;
-    return absl::NotFoundError("socket not registered");
+    LOGD("EventLoop::ArtificiallyNotifyEvent: unknown fd={}", fd);
+    return base::NotFoundError("socket not registered");
   }
   auto& registration = it->second;
   registration->artificial |= events;
@@ -212,20 +200,20 @@ absl::Status EventLoop::ArtificiallyNotifyEvent(SocketFd fd,
     registration->artificial_queued = true;
     artificial_sockets_.push_back(registration);
   }
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
-absl::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
+base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
   scheduler_.CheckOwner();
   if (running_) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "EventLoop::RunOnce rejected nested call";
-    return absl::FailedPreconditionError("nested RunOnce");
+    BASE_LOG_EVERY_N_SEC(Warning, 5, "EventLoop::RunOnce rejected nested call");
+    return base::FailedPreconditionError("nested RunOnce");
   }
   if (max_wait < base::TimeDelta::Zero()) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "EventLoop::RunOnce rejected negative max_wait=" << max_wait;
-    return absl::InvalidArgumentError("negative max_wait");
+    BASE_LOG_EVERY_N_SEC(Warning, 5,
+                         "EventLoop::RunOnce rejected negative max_wait={}",
+                         max_wait.ToString());
+    return base::InvalidArgumentError("negative max_wait");
   }
   running_ = true;
   struct Reset {
@@ -258,7 +246,7 @@ absl::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
   if (!had_tasks && pending_sockets_.empty() && artificial_sockets_.empty()) {
     deadline = std::min({limit, execution_deadline, scheduler.NextDeadline()});
   }
-  absl::Status status = Wait(deadline);
+  base::Status status = Wait(deadline);
   if (status.ok() && !had_tasks && deadline != Timestamp::Zero() &&
       execution_registrations_.empty()) {
     // An idle producer wake need not spend another turn executing its first
@@ -278,7 +266,7 @@ absl::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
   }
   scheduler.RunReady(ready_);
   RunExecutions();
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
 bool EventLoop::IsOnLoopThread() const {
@@ -299,8 +287,8 @@ void EventLoop::StopAcceptingTasks() {
   }
 }
 
-absl::Status EventLoop::UpdateSocketWatch(SocketFd, uint64_t, SocketEventMask) {
-  return absl::FailedPreconditionError(
+base::Status EventLoop::UpdateSocketWatch(SocketFd, uint64_t, SocketEventMask) {
+  return base::FailedPreconditionError(
       "backend uses permanent socket interests");
 }
 
@@ -312,8 +300,7 @@ void EventLoop::NotifySocketEvent(SocketFd fd,
   if (it != sockets_.end() && it->second->id == id) {
     QueueSocketEvent(it->second, events & it->second->armed);
   } else {
-    ABSL_VLOG(2) << "EventLoop ignored stale socket notification: fd=" << fd
-                 << " id=" << id;
+    LOGT("EventLoop ignored stale socket notification: fd={} id={}", fd, id);
   }
 }
 
@@ -334,12 +321,13 @@ Timestamp EventLoop::RunExecutions() {
       continue;
     }
     const Timestamp started = clock_.Now();
-    const base::TimeDelta delay = entry->callback();
+    const base::TimeDelta delay = entry->invoke(entry.get());
     if (entry->active) {
       if (delay < base::TimeDelta::Zero()) {
-        ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-            << "EventLoop execution id=" << entry->id
-            << " returned negative delay=" << delay << "; clamping to zero";
+        BASE_LOG_EVERY_N_SEC(Warning, 5,
+                             "EventLoop execution id={} returned negative "
+                             "delay={}; clamping to zero",
+                             entry->id, delay.ToString());
       }
       // Charge callback runtime against its wait hint rather than adding that
       // runtime to the protocol's requested deadline.
@@ -382,7 +370,7 @@ void EventLoop::PrepareArtificialEvents() {
   }
 }
 
-absl::Status EventLoop::DispatchSocketEvents() {
+base::Status EventLoop::DispatchSocketEvents() {
   // Clear queue flags while building the batch, before calling listeners.
   // Reentrant notifications then create future work instead of modifying the
   // event mask currently being delivered to a listener.
@@ -396,7 +384,7 @@ absl::Status EventLoop::DispatchSocketEvents() {
     registration->queued = false;
     socket_batch_.push_back({std::move(registration), events});
   }
-  absl::Status result;
+  base::Status result;
   for (const auto& notification : socket_batch_) {
     const auto& registration = notification.registration;
     if (!registration->active) {
@@ -427,7 +415,7 @@ absl::Status EventLoop::DispatchSocketEvents() {
 ScopedTask EventLoop::FinishPost(
     std::shared_ptr<internal::ScheduledTask> task) {
   if (!task) {
-    ABSL_VLOG(1) << "EventLoop::PostDelayedTask rejected: loop stopped";
+    LOGD("EventLoop::PostDelayedTask rejected: loop stopped");
   }
   // The owner observes its submissions before its next blocking wait.
   if (task && !IsOnLoopThread()) {
@@ -436,7 +424,7 @@ ScopedTask EventLoop::FinishPost(
   return ScopedTask(std::move(task));
 }
 
-absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(const Clock& clock) {
+base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(const Clock& clock) {
 #if defined(_WIN32)
   return CreateEventLoop(EventLoopType::kIocp, clock);
 #elif defined(__APPLE__)
@@ -445,7 +433,7 @@ absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(const Clock& clock) {
   auto loop = std::unique_ptr<EpollEventLoop>(new EpollEventLoop(clock));
 #endif
 #if !defined(_WIN32)
-  const absl::Status status = loop->Initialize();
+  const base::Status status = loop->Initialize();
   if (!status.ok()) {
     return status;
   }
@@ -454,7 +442,7 @@ absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(const Clock& clock) {
 }
 
 #if defined(_WIN32)
-absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(EventLoopType type,
+base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(EventLoopType type,
                                                            const Clock& clock) {
   if (type == EventLoopType::kIocp) {
     auto loop = std::unique_ptr<IocpEventLoop>(new IocpEventLoop(clock));
@@ -472,8 +460,8 @@ absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(EventLoopType type,
     }
     return std::unique_ptr<EventLoop>(std::move(loop));
   }
-  ABSL_LOG(WARNING) << "Invalid EventLoop type";
-  return absl::InvalidArgumentError("invalid EventLoop type");
+  LOGW("Invalid EventLoop type");
+  return base::InvalidArgumentError("invalid EventLoop type");
 }
 #endif
 

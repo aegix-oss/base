@@ -1,9 +1,9 @@
-#include "base/examples/support.h"
-#include "base/tests/test_support.h"
-
 #include <algorithm>
 #include <array>
 #include <thread>
+
+#include "base/examples/support.h"
+#include "base/tests/test_support.h"
 
 namespace {
 using base::kSocketEventReadable;
@@ -116,8 +116,7 @@ struct HotSocket : base::SocketEventListener {
                    reinterpret_cast<const sockaddr*>(&socket.address),
                    sizeof(socket.address)) == 1);
   }
-  void OnSocketEvent(base::EventLoop*,
-                     base::SocketFd fd,
+  void OnSocketEvent(base::EventLoop*, base::SocketFd fd,
                      base::SocketEventMask events) override {
     REQUIRE(events & kSocketEventReadable);
     char byte;
@@ -139,7 +138,7 @@ void CapacityAndFairness() {
   }
   const auto full =
       loop->RegisterSocket(extra.socket.fd, kSocketEventReadable, &extra);
-  REQUIRE(absl::IsResourceExhausted(full));
+  REQUIRE(base::IsResourceExhausted(full));
   // Every iteration starts with a control signal. Socket priority and
   // round-robin ordering must still service all 62 peers, while the common
   // scheduler keeps tasks/timers progressing under continuous readiness.
@@ -169,9 +168,7 @@ void CapacityAndFairness() {
 }
 
 void HandleLifetime() {
-  {
-    auto warm = NewLoop();
-  }
+  { auto warm = NewLoop(); }
   DWORD before = 0, after = 0;
   REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &before));
   for (int i = 0; i < 100; ++i) {

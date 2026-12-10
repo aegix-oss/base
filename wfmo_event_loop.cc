@@ -2,16 +2,17 @@
 
 #include <algorithm>
 #include <string>
-#include "absl/log/absl_check.h"
-#include "absl/log/absl_log.h"
+
+#include "base/check.h"
+#include "base/logging.h"
 #include "base/win32_socket_events.h"
 
 namespace base {
 namespace {
-absl::Status WindowsError(const char* operation, DWORD error = GetLastError()) {
-  const auto status = absl::InternalError(std::string(operation) + ": " +
+base::Status WindowsError(const char* operation, DWORD error = GetLastError()) {
+  const auto status = base::InternalError(std::string(operation) + ": " +
                                           std::to_string(error));
-  ABSL_LOG_EVERY_N_SEC(ERROR, 5) << "WfmoEventLoop " << status;
+  BASE_LOG_EVERY_N_SEC(Error, 5, "WfmoEventLoop {}", status.ToString());
   return status;
 }
 }  // namespace
@@ -50,11 +51,11 @@ void WfmoEventLoop::WakeUp() {
   }
   if (!SetEvent(wake_)) {
     const DWORD error = GetLastError();
-    ABSL_LOG(FATAL) << "WfmoEventLoop::WakeUp SetEvent failed: " << error;
+    BASE_FATAL("WfmoEventLoop::WakeUp SetEvent failed: {}", error);
   }
 }
 
-absl::Status WfmoEventLoop::Initialize() {
+base::Status WfmoEventLoop::Initialize() {
   wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   if (!wake_) {
     return WindowsError("CreateEventW");
@@ -66,11 +67,11 @@ absl::Status WfmoEventLoop::Initialize() {
   if (!timer_) {
     return WindowsError("CreateWaitableTimerExW(high resolution)");
   }
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
-absl::Status WfmoEventLoop::Wait(Timestamp deadline) {
-  ABSL_CHECK(IsOnLoopThread());
+base::Status WfmoEventLoop::Wait(Timestamp deadline) {
+  BASE_CHECK(IsOnLoopThread());
   RebuildWaitHandles();
   const bool poll_socket = socket_ready_streak_ == 2;
   const bool finite = deadline != Timestamp::Zero() && !deadline.IsInfinite();
@@ -105,7 +106,7 @@ absl::Status WfmoEventLoop::Wait(Timestamp deadline) {
     }
     socket_ready_streak_ = 0;
     if (nonblocking) {
-      return absl::OkStatus();
+      return base::OkStatus();
     }
     remaining_us = deadline.ToMicroseconds() - clock().Now().ToMicroseconds();
   }
@@ -136,13 +137,12 @@ absl::Status WfmoEventLoop::Wait(Timestamp deadline) {
       wait_count_, handles_.data(), FALSE, timeout, FALSE));
 }
 
-absl::Status WfmoEventLoop::AddSocketWatch(SocketFd fd,
-                                           uint64_t id,
+base::Status WfmoEventLoop::AddSocketWatch(SocketFd fd, uint64_t id,
                                            SocketEventMask events) {
   if (socket_watches_.size() >= kMaxSockets) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "WfmoEventLoop socket capacity reached: " << kMaxSockets;
-    return absl::ResourceExhaustedError(
+    BASE_LOG_EVERY_N_SEC(
+        Warning, 5, "WfmoEventLoop socket capacity reached: {}", kMaxSockets);
+    return base::ResourceExhaustedError(
         "WFMO supports at most 62 socket watches");
   }
   auto watch = std::make_unique<SocketWatch>();
@@ -158,16 +158,16 @@ absl::Status WfmoEventLoop::AddSocketWatch(SocketFd fd,
   }
   socket_watches_.emplace(fd, std::move(watch));
   handles_dirty_ = true;
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
-absl::Status WfmoEventLoop::RemoveSocketWatch(SocketFd fd, uint64_t id) {
+base::Status WfmoEventLoop::RemoveSocketWatch(SocketFd fd, uint64_t id) {
   auto it = socket_watches_.find(fd);
   if (it == socket_watches_.end() || it->second->id != id) {
-    ABSL_LOG_EVERY_N_SEC(ERROR, 5) << "WfmoEventLoop missing watch fd=" << fd;
-    return absl::NotFoundError("socket watch not found");
+    BASE_LOG_EVERY_N_SEC(Error, 5, "WfmoEventLoop missing watch fd={}", fd);
+    return base::NotFoundError("socket watch not found");
   }
-  absl::Status status;
+  base::Status status;
   if (WSAEventSelect(fd, nullptr, 0) == SOCKET_ERROR) {
     status = WindowsError("WSAEventSelect(unregister)", WSAGetLastError());
   }
@@ -198,10 +198,10 @@ void WfmoEventLoop::RebuildWaitHandles() {
   handles_dirty_ = false;
 }
 
-absl::Status WfmoEventLoop::DispatchWaitResult(DWORD result) {
+base::Status WfmoEventLoop::DispatchWaitResult(DWORD result) {
   if (result == WAIT_TIMEOUT) {
     socket_ready_streak_ = 0;
-    return absl::OkStatus();
+    return base::OkStatus();
   }
   if (result == WAIT_FAILED) {
     socket_ready_streak_ = 0;
@@ -209,9 +209,9 @@ absl::Status WfmoEventLoop::DispatchWaitResult(DWORD result) {
   }
   if (result < WAIT_OBJECT_0 || result >= WAIT_OBJECT_0 + wait_count_) {
     socket_ready_streak_ = 0;
-    ABSL_LOG_EVERY_N_SEC(ERROR, 5)
-        << "WfmoEventLoop unexpected wait result=" << result;
-    return absl::InternalError("unexpected WFMO result");
+    BASE_LOG_EVERY_N_SEC(Error, 5, "WfmoEventLoop unexpected wait result={}",
+                         result);
+    return base::InternalError("unexpected WFMO result");
   }
   const DWORD index = result - WAIT_OBJECT_0;
   const DWORD socket_count = wait_count_ - 2;
@@ -222,7 +222,7 @@ absl::Status WfmoEventLoop::DispatchWaitResult(DWORD result) {
     } else {
       armed_deadline_ = Timestamp::Infinite();
     }
-    return absl::OkStatus();
+    return base::OkStatus();
   }
   auto* watch = watches_[index];
   const auto events = internal::ReadSocketEvents(watch->fd, watch->event);
@@ -247,7 +247,7 @@ absl::Status WfmoEventLoop::DispatchWaitResult(DWORD result) {
               handles_.begin() + socket_count);
   std::rotate(watches_.begin(), watches_.begin() + index + 1,
               watches_.begin() + socket_count);
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
 WfmoEventLoop::SocketWatch::~SocketWatch() {

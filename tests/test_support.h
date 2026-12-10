@@ -6,7 +6,15 @@
 #include <memory>
 #include <thread>
 #include <utility>
+
 #include "base/event_loop.h"
+#include "base/examples/console_logger.h"
+
+// Each test executable installs its sink before worker threads or loops start.
+inline const bool test_logger_installed = [] {
+  base::examples::InstallConsoleLogger();
+  return true;
+}();
 
 #if defined(_WIN32)
 #if defined(BASE_TEST_WFMO)

@@ -1,5 +1,3 @@
-#include "base/tests/test_support.h"
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -8,7 +6,69 @@
 #include <thread>
 #include <vector>
 
+#include "base/tests/test_support.h"
+
 namespace {
+struct Counts {
+  int copies = 0, moves = 0, calls = 0, live = 0;
+};
+struct alignas(64) CountedCallback {
+  explicit CountedCallback(Counts& c) : counts(&c) { ++counts->live; }
+  CountedCallback(const CountedCallback& other) : counts(other.counts) {
+    ++counts->copies;
+    ++counts->live;
+  }
+  CountedCallback(CountedCallback&& other) noexcept : counts(other.counts) {
+    ++counts->moves;
+    ++counts->live;
+  }
+  ~CountedCallback() { --counts->live; }
+  base::TimeDelta operator()() & { return Run(); }
+  base::TimeDelta operator()() && { return Run(); }
+  base::TimeDelta Run() {
+    REQUIRE(reinterpret_cast<uintptr_t>(this) % 64 == 0);
+    ++counts->calls;
+    return base::TimeDelta::Infinite();
+  }
+  Counts* counts;
+  std::array<char, 256> payload{};
+};
+
+void DirectCallbackStorage() {
+  auto loop = NewLoop();
+  Counts task, delayed, timer, execution, copied;
+  auto immediate = loop->PostTask(CountedCallback(task));
+  auto later = loop->PostDelayedTask(CountedCallback(delayed),
+                                     base::TimeDelta::FromMicroseconds(1));
+  auto timer_result = loop->CreateTimer(CountedCallback(timer));
+  auto registration = loop->RegisterExecution(CountedCallback(execution));
+  REQUIRE(timer_result.ok() && registration.ok());
+  for (auto* c : {&task, &delayed, &timer, &execution}) {
+    REQUIRE(c->copies == 0 && c->moves == 1 && c->live == 1);
+  }
+  CountedCallback lvalue(copied);
+  auto copy = loop->PostTask(lvalue);
+  REQUIRE(copied.copies == 1 && copied.moves == 0);
+  auto owned_timer = std::move(*timer_result);
+  for (int i = 0; i < 3; ++i) {
+    REQUIRE_OK(owned_timer->SetDeadline(loop->clock().Now()));
+    REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
+  }
+  RunUntil(*loop, [&] { return delayed.calls == 1; });
+  REQUIRE(task.calls == 1 && task.live == 0 && delayed.live == 0);
+  REQUIRE(timer.calls == 3 && timer.live == 1 && timer.moves == 1);
+  REQUIRE(execution.calls >= 3 && execution.moves == 1);
+  owned_timer.reset();
+  REQUIRE(loop->UnregisterExecution(*registration));
+  REQUIRE(timer.live == 0 && execution.live == 0);
+  REQUIRE(copied.calls == 1 && copied.live == 1);
+  loop->StopAcceptingTasks();
+  Counts rejected;
+  REQUIRE(!loop->CreateTimer(CountedCallback(rejected)).ok());
+  REQUIRE(!loop->RegisterExecution(CountedCallback(rejected)).ok());
+  REQUIRE(!loop->PostTask(CountedCallback(rejected)).IsValid());
+  REQUIRE(rejected.live == 0 && rejected.copies == 0 && rejected.moves == 3);
+}
 struct alignas(64) LargeCallback {
   LargeCallback(std::shared_ptr<int> resource, int* calls)
       : resource(std::move(resource)), calls(calls) {}
@@ -28,12 +88,9 @@ struct alignas(64) LargeCallback {
 void CallbackForms() {
   auto loop = NewLoop();
   std::function<void()> empty_function;
-  absl::AnyInvocable<void()> empty_invocable;
   void (*empty_pointer)() = nullptr;
   REQUIRE(!loop->PostTask(empty_function).IsValid());
-  REQUIRE(!loop->PostTask(std::move(empty_invocable)).IsValid());
   REQUIRE(!loop->PostTask(empty_pointer).IsValid());
-  REQUIRE(!loop->PostTask(base::Task{}).IsValid());
   REQUIRE(!loop->PostDelayedTask(empty_function,
                                  base::TimeDelta::FromMicroseconds(1))
                .IsValid());
@@ -44,10 +101,13 @@ void CallbackForms() {
   loop->PostTask([&] { return ++calls; }).Detach();
   std::function<void()> function = callback;
   loop->PostTask(function).Detach();
-  base::Task erased = callback;
-  loop->PostTask(std::move(erased)).Detach();
-  absl::AnyInvocable<void()> repeatable = callback;
-  loop->PostTask(std::move(repeatable)).Detach();
+  auto moved = callback;
+  loop->PostTask(std::move(moved)).Detach();
+  loop->PostTask([owned = std::make_unique<int>(1), &calls]() mutable {
+        calls += *owned;
+        owned.reset();
+      })
+      .Detach();
   REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
   REQUIRE(calls == 6);
 }
@@ -250,6 +310,7 @@ void ConcurrentAllocationReturns() {
 }  // namespace
 
 int main() {
+  DirectCallbackStorage();
   CallbackForms();
   CaptureLifetime();
   ProducerLifetime();

@@ -19,6 +19,8 @@
 #include <iostream>
 #include <vector>
 
+#include "base/examples/console_logger.h"
+
 namespace base {
 namespace examples {
 inline void Check(bool condition, const char* message) {

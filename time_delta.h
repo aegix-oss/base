@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <ostream>
+#include <string>
 
 namespace base {
 
@@ -46,6 +47,11 @@ class TimeDelta {
   constexpr bool IsMinusInfinite() const { return microseconds_ == INT64_MIN; }
   constexpr bool IsFinite() const {
     return !IsInfinite() && !IsMinusInfinite();
+  }
+  std::string ToString() const {
+    if (IsInfinite()) return "inf";
+    if (IsMinusInfinite()) return "-inf";
+    return std::to_string(microseconds_) + "us";
   }
 
   constexpr TimeDelta SaturatingAdd(TimeDelta other) const {

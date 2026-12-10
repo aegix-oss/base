@@ -5,8 +5,8 @@
 #include <new>
 #include <utility>
 
-#include "absl/log/absl_check.h"
-#include "absl/log/absl_log.h"
+#include "base/check.h"
+#include "base/logging.h"
 
 namespace base {
 namespace {
@@ -28,13 +28,13 @@ BufferPool::BufferPool(size_t count, size_t capacity)
 BufferPool::~BufferPool() {
   CheckThread();
   while (blocks_) {
-    ABSL_DCHECK(blocks_->live_allocations == 0);
+    BASE_DCHECK(blocks_->live_allocations == 0);
     DeleteBlock(blocks_);
   }
 }
 
-auto BufferPool::Update(absl::optional<size_t> count,
-                        absl::optional<size_t> capacity) -> UpdateResult {
+auto BufferPool::Update(std::optional<size_t> count,
+                        std::optional<size_t> capacity) -> UpdateResult {
   CheckThread();
   UpdateResult result;
   if (count) {
@@ -92,10 +92,10 @@ auto BufferPool::Acquire(size_t size) -> Allocation {
   Block* block = nullptr;
   if (valid()) {
     if (size > block_capacity_) {
-      ABSL_LOG(WARNING) << "BufferPool: allocation exceeds block capacity; "
-                           "requesting temporary block"
-                        << ", requested_bytes=" << size
-                        << ", block_capacity_bytes=" << block_capacity_;
+      LOGW(
+          "BufferPool: allocation exceeds block capacity; requesting temporary "
+          "block, requested_bytes={}, block_capacity_bytes={}",
+          size, block_capacity_);
       block = AddBlock(size, true);
     } else if (current_ && size <= current_->capacity - current_->used_bytes) {
       block = current_;
@@ -129,9 +129,9 @@ void BufferPool::Release(Allocation allocation) {
   if (!allocation) {
     return;
   }
-  ABSL_DCHECK(allocation.pool == this);
+  BASE_DCHECK(allocation.pool == this);
   Block* block = allocation.block;
-  ABSL_DCHECK(block && block->live_allocations > 0);
+  BASE_DCHECK(block && block->live_allocations > 0);
   --block->live_allocations;
   allocation.data = nullptr;
   allocation.size = 0;
@@ -183,7 +183,7 @@ auto BufferPool::Maintain(size_t max_blocks) -> UpdateState {
 }
 
 void BufferPool::CheckThread() const {
-  ABSL_DCHECK(owner_thread_ == std::this_thread::get_id());
+  BASE_DCHECK(owner_thread_ == std::this_thread::get_id());
 }
 
 std::unique_ptr<char[]> BufferPool::AllocateBytes(size_t size) {
@@ -227,7 +227,7 @@ void BufferPool::DeleteBlock(Block* block) {
 }
 
 void BufferPool::MakeIdle(Block* block) {
-  ABSL_DCHECK(!block->temporary && block->live_allocations == 0 &&
+  BASE_DCHECK(!block->temporary && block->live_allocations == 0 &&
               block != current_);
   if (block->capacity < block_capacity_) {
     block->idle_next = pending_;

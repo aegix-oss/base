@@ -1,12 +1,13 @@
 #include "base/iocp_event_loop.h"
 
 #include <winternl.h>
+
 #include <algorithm>
 #include <string>
 
-#include "absl/log/absl_check.h"
-#include "absl/log/absl_log.h"
+#include "base/check.h"
 #include "base/dispatch_completions.h"
+#include "base/logging.h"
 #include "base/win32_socket_events.h"
 
 namespace base {
@@ -50,27 +51,28 @@ const WaitCompletionApi& WaitApi() {
   return api;
 }
 
-absl::Status NativeError(const char* operation, NTSTATUS error) {
+base::Status NativeError(const char* operation, NTSTATUS error) {
   const auto status =
-      absl::InternalError(std::string(operation) + " NTSTATUS=" +
+      base::InternalError(std::string(operation) + " NTSTATUS=" +
                           std::to_string(static_cast<uint32_t>(error)));
-  ABSL_LOG_EVERY_N_SEC(ERROR, 5) << "IocpEventLoop " << status;
+  BASE_LOG_EVERY_N_SEC(Error, 5, "IocpEventLoop {}", status.ToString());
   return status;
 }
 
-absl::Status WindowsError(const char* operation) {
+base::Status WindowsError(const char* operation) {
   const DWORD error = GetLastError();
-  const auto status = absl::InternalError(std::string(operation) + ": " +
+  const auto status = base::InternalError(std::string(operation) + ": " +
                                           std::to_string(error));
-  ABSL_LOG_EVERY_N_SEC(ERROR, 5) << "IocpEventLoop " << status;
+  BASE_LOG_EVERY_N_SEC(Error, 5, "IocpEventLoop {}", status.ToString());
   return status;
 }
 
-absl::Status WinsockError(const char* operation, SocketFd fd) {
+base::Status WinsockError(const char* operation, SocketFd fd) {
   const int error = WSAGetLastError();
-  const auto status = absl::InternalError(std::string(operation) + ": " +
+  const auto status = base::InternalError(std::string(operation) + ": " +
                                           std::to_string(error));
-  ABSL_LOG_EVERY_N_SEC(ERROR, 5) << "IocpEventLoop fd=" << fd << ' ' << status;
+  BASE_LOG_EVERY_N_SEC(Error, 5, "IocpEventLoop fd={} {}", fd,
+                       status.ToString());
   return status;
 }
 
@@ -125,38 +127,39 @@ const char* IocpEventLoop::wait_mechanism() const {
   return "IOCP + high-resolution waitable timer";
 }
 
-absl::Status IocpEventLoop::AssociateHandle(HANDLE handle) {
-  ABSL_CHECK(IsOnLoopThread());
+base::Status IocpEventLoop::AssociateHandle(HANDLE handle) {
+  BASE_CHECK(IsOnLoopThread());
   if (socket_watches_.contains(reinterpret_cast<SocketFd>(handle))) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "IocpEventLoop::AssociateHandle rejected readiness socket handle="
-        << handle;
-    return absl::FailedPreconditionError(
+    BASE_LOG_EVERY_N_SEC(
+        Warning, 5,
+        "IocpEventLoop::AssociateHandle rejected readiness socket handle={}",
+        handle);
+    return base::FailedPreconditionError(
         "socket already has a readiness watch");
   }
   if (CreateIoCompletionPort(handle, port_, 0, 1) != port_) {
     return WindowsError("CreateIoCompletionPort(associate)");
   }
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
-absl::Status IocpEventLoop::AttachCompletionPort(HANDLE port) {
+base::Status IocpEventLoop::AttachCompletionPort(HANDLE port) {
   if (!IsOnLoopThread() || external_port_ || !port || port == port_) {
-    return absl::FailedPreconditionError("Invalid external completion port");
+    return base::FailedPreconditionError("Invalid external completion port");
   }
   external_port_ = port;
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
 void IocpEventLoop::DetachCompletionPort(HANDLE port) {
-  ABSL_CHECK(IsOnLoopThread() && external_port_ == port);
+  BASE_CHECK(IsOnLoopThread() && external_port_ == port);
   external_port_ = nullptr;
 }
 
-absl::Status IocpEventLoop::DispatchCompletionsForShutdown(
+base::Status IocpEventLoop::DispatchCompletionsForShutdown(
     uint32_t timeout_ms) {
   if (!IsOnLoopThread()) {
-    return absl::FailedPreconditionError(
+    return base::FailedPreconditionError(
         "Completion dispatch requires owner thread");
   }
   NativeCompletionEvent events[16];
@@ -164,7 +167,7 @@ absl::Status IocpEventLoop::DispatchCompletionsForShutdown(
   if (!GetQueuedCompletionStatusEx(port_, events, 16, &count, timeout_ms,
                                    FALSE)) {
     return GetLastError() == WAIT_TIMEOUT
-               ? absl::OkStatus()
+               ? base::OkStatus()
                : WindowsError("GetQueuedCompletionStatusEx(rollback)");
   }
   auto status = internal::DispatchCompletions<NativeCompletion>(
@@ -175,17 +178,17 @@ absl::Status IocpEventLoop::DispatchCompletionsForShutdown(
   return status;
 }
 
-absl::Status IocpEventLoop::Submit(NativeCompletion& completion,
+base::Status IocpEventLoop::Submit(NativeCompletion& completion,
                                    uint32_t bytes) {
   if (!completion.callback) {
-    ABSL_LOG_EVERY_N_SEC(WARNING, 5)
-        << "IocpEventLoop::Submit rejected empty completion callback";
-    return absl::InvalidArgumentError("empty completion");
+    BASE_LOG_EVERY_N_SEC(
+        Warning, 5, "IocpEventLoop::Submit rejected empty completion callback");
+    return base::InvalidArgumentError("empty completion");
   }
   if (!PostQueuedCompletionStatus(port_, bytes, 0, &completion.overlapped)) {
     return WindowsError("PostQueuedCompletionStatus");
   }
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
 void IocpEventLoop::WakeUp() {
@@ -194,12 +197,12 @@ void IocpEventLoop::WakeUp() {
   }
   if (!PostQueuedCompletionStatus(port_, 0, 0, &wake_.completion.overlapped)) {
     const DWORD error = GetLastError();
-    ABSL_LOG(FATAL)
-        << "IocpEventLoop::WakeUp PostQueuedCompletionStatus failed: " << error;
+    BASE_FATAL("IocpEventLoop::WakeUp PostQueuedCompletionStatus failed: {}",
+               error);
   }
 }
 
-absl::Status IocpEventLoop::Initialize() {
+base::Status IocpEventLoop::Initialize() {
   // Concurrency one matches the single owner consumer. It does not make it
   // safe for an adapter to add a second thread draining this same queue.
   port_ = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
@@ -216,8 +219,8 @@ absl::Status IocpEventLoop::Initialize() {
   }
   const auto& api = WaitApi();
   if (!api.create || !api.associate || !api.cancel || !api.remove) {
-    ABSL_LOG(ERROR) << "IocpEventLoop requires native IOCP completion APIs";
-    return absl::UnimplementedError("native IOCP completion APIs unavailable");
+    LOGE("IocpEventLoop requires native IOCP completion APIs");
+    return base::UnimplementedError("native IOCP completion APIs unavailable");
   }
   const auto status = api.create(&timer_packet_, MAXIMUM_ALLOWED, nullptr);
   if (status < 0) {
@@ -225,12 +228,12 @@ absl::Status IocpEventLoop::Initialize() {
   }
   timer_notification_.loop = this;
   timer_notification_.completion.callback = OnTimer;
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
-absl::Status IocpEventLoop::Wait(Timestamp deadline) {
-  ABSL_CHECK(IsOnLoopThread());
-  socket_status_ = absl::OkStatus();
+base::Status IocpEventLoop::Wait(Timestamp deadline) {
+  BASE_CHECK(IsOnLoopThread());
+  socket_status_ = base::OkStatus();
   const bool finite = deadline != Timestamp::Zero() && !deadline.IsInfinite();
   int64_t remaining_us =
       finite ? deadline.ToMicroseconds() - clock().Now().ToMicroseconds() : 0;
@@ -315,7 +318,7 @@ absl::Status IocpEventLoop::Wait(Timestamp deadline) {
       HANDLE ports[] = {port_, external_port_};
       auto result = WaitForMultipleObjects(2, ports, FALSE, timeout);
       if (result == WAIT_OBJECT_0 + 1) {
-        return absl::OkStatus();
+        return base::OkStatus();
       }
       if (result != WAIT_OBJECT_0) {
         return WindowsError("wait for completion ports");
@@ -325,7 +328,7 @@ absl::Status IocpEventLoop::Wait(Timestamp deadline) {
     if (!GetQueuedCompletionStatusEx(port_, events, capacity, &count, timeout,
                                      FALSE)) {
       if (GetLastError() == WAIT_TIMEOUT) {
-        return absl::OkStatus();
+        return base::OkStatus();
       }
       return WindowsError("GetQueuedCompletionStatusEx");
     }
@@ -349,7 +352,7 @@ void IocpEventLoop::OnTimer(NativeCompletionEvent* event) {
   timer->loop->armed_deadline_ = Timestamp::Infinite();
 }
 
-absl::Status IocpEventLoop::AddSocketWatch(SocketFd fd,
+base::Status IocpEventLoop::AddSocketWatch(SocketFd fd,
                                            uint64_t id,
                                            SocketEventMask events) {
   auto watch = std::make_unique<SocketWatch>();
@@ -385,20 +388,21 @@ absl::Status IocpEventLoop::AddSocketWatch(SocketFd fd,
   // Association can queue immediately; only this owner consumes the port, so
   // ownership is published before the next native dispatch.
   socket_watches_.emplace(fd, std::move(watch));
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
-absl::Status IocpEventLoop::RemoveSocketWatch(SocketFd fd, uint64_t id) {
+base::Status IocpEventLoop::RemoveSocketWatch(SocketFd fd, uint64_t id) {
   auto it = socket_watches_.find(fd);
   if (it == socket_watches_.end() || it->second->id != id) {
-    ABSL_LOG_EVERY_N_SEC(ERROR, 5)
-        << "IocpEventLoop::RemoveSocketWatch missing fd=" << fd << " id=" << id;
-    return absl::NotFoundError("socket watch not found");
+    BASE_LOG_EVERY_N_SEC(Error, 5,
+                         "IocpEventLoop::RemoveSocketWatch missing fd={} id={}",
+                         fd, id);
+    return base::NotFoundError("socket watch not found");
   }
   auto watch = std::move(it->second);
   socket_watches_.erase(it);
   watch->active = false;
-  absl::Status status;
+  base::Status status;
   if (WSAEventSelect(fd, nullptr, 0) == SOCKET_ERROR) {
     status = WinsockError("WSAEventSelect(unregister)", fd);
   }
@@ -422,8 +426,10 @@ void IocpEventLoop::OnSocketReady(NativeCompletionEvent* event) {
   const auto result = internal::ReadSocketEvents(watch->fd, watch->event);
   if (!result.ok()) {
     watch->loop->socket_status_.Update(result.status());
-    ABSL_VLOG(1) << "IocpEventLoop stopped readiness wait for fd=" << watch->fd
-                 << " after network-event enumeration failed";
+    LOGD(
+        "IocpEventLoop stopped readiness wait for fd={} after network-event "
+        "enumeration failed",
+        watch->fd);
     watch->loop->NotifySocketEvent(watch->fd, watch->id, kSocketEventError);
     return;
   }
@@ -445,7 +451,7 @@ void IocpEventLoop::OnSocketReady(NativeCompletionEvent* event) {
   watch->loop->NotifySocketEvent(watch->fd, watch->id, events);
 }
 
-absl::Status IocpEventLoop::StopSocketWait(SocketWatch& watch) {
+base::Status IocpEventLoop::StopSocketWait(SocketWatch& watch) {
   if (watch.wait && watch.queued) {
     const auto status = WaitApi().cancel(watch.wait, TRUE);
     constexpr NTSTATUS pending = 0x00000103L;
@@ -456,7 +462,7 @@ absl::Status IocpEventLoop::StopSocketWait(SocketWatch& watch) {
       return NativeError("NtCancelWaitCompletionPacket(socket)", status);
     }
   }
-  return absl::OkStatus();
+  return base::OkStatus();
 }
 
 void IocpEventLoop::ReclaimSocketWatches() {

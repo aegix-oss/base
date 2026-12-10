@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-**base** 是一个 C++17 静态库，适用于需要在同一线程处理 socket I/O、任务和定时器的程序。应用创建 `EventLoop` 后，在创建线程上调用 `RunOnce()` 驱动事件循环。其他线程可以投递任务并唤醒循环。
+**base** 是一个 C++20 静态库，适用于需要在同一线程处理 socket I/O、任务和定时器的程序。应用创建 `EventLoop` 后，在创建线程上调用 `RunOnce()` 驱动事件循环。其他线程可以投递任务并唤醒循环。
 
 ## 基本功能
 
@@ -13,7 +13,19 @@
 
 ## 编译与运行
 
-在 `base` 仓库根目录执行以下命令。需要 CMake 3.19 或更高版本，以及支持 C++17 的编译器。独立构建时，CMake 首次配置会通过 Git 获取 Abseil。离线构建可传入 `-DFETCHCONTENT_SOURCE_DIR_ABSEIL-CPP=/path/to/abseil-cpp`，指向本地 Abseil 源码目录。测试和示例默认关闭。
+在 `base` 仓库根目录执行以下命令。需要 CMake 3.19 或更高版本、启用异常的 C++20 编译器，以及提供 `std::format` 的标准库。默认构建不下载依赖、不链接 Abseil。标准库缺少 `std::format` 时，可安装 fmt 的 CMake 包并设置 `-DBASE_USE_FMT=ON`。测试、示例和微基准（`BASE_BUILD_BENCHMARKS`）默认关闭。
+
+### 从 Abseil 迁移
+
+公开返回类型改为 `base::Status` / `base::StatusOr<T>`，分别包含 `base/status.h` / `base/statusor.h`。仅提供本库需要的接口，不兼容 Abseil 的完整 API，例如不支持 payload。错误状态上调用 `StatusOr::value()` 抛出 `std::logic_error`；非法 `*` / `->` 始终终止进程。调用方需更新类型与头文件并重新编译。
+
+回调直接传入转发引用接口：一次性 task 以右值调用保存的对象，可复用 timer 和 execution 以左值调用。右值进入具体节点时移动一次，可复制左值复制一次；支持 move-only 捕获，没有中间的类型擦除回调分配。原 `EventLoop::Task` 和 `TimerCallback` 别名已移除。
+
+日志统一使用 `base/logging.h`。启动工作线程前，通过 `base::SetLogger()` 安装宿主实现的 `base::Logger`；未安装时关闭日志。注册操作不能与日志调用并发。`LOGT/D/I/W/E`、按调用点限频及仅输出一次的日志遵循 sink 过滤；CHECK/FATAL 即使没有 sink 也会终止进程。[示例 sink](examples/console_logger.h) 展示了接入方式。
+
+5 处 socket 注册表采用 `base::flat_hash_map<Key, T, Hash, Eq, Allocator>`。已支持通用可复制键、可移动值、透明查询、容器复制、allocator 传播、节点提取/合并，以及常用的 Abseil 风格访问、插入、删除和容量接口。默认基于标准库哈希，并提供字符串透明查询；不接入 `absl::Hash` 定制协议。扩容及墓碑清理会使迭代器和引用失效。SOO、原地墓碑清理、每表随机种子和 Abseil 专属诊断暂未加入，具体契约和差异见[兼容说明](FLAT_HASH_MAP.md)。部分 Swiss table 算法和 errno 映射裁剪自 Abseil，保留了[来源及 Apache 许可证](third_party/abseil/NOTICE)，没有 Abseil 构建或运行时依赖。
+
+测试范围与性能数据见[验证记录](benchmarks/README.zh-CN.md)。
 
 ### Windows（PowerShell，Visual Studio 2022）
 

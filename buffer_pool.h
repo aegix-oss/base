@@ -3,12 +3,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <utility>
 
-#include "absl/log/absl_check.h"
-
-#include "absl/types/optional.h"
+#include "base/check.h"
 
 namespace base {
 
@@ -28,7 +27,7 @@ class BufferPool {
     Allocation(Allocation&& other) noexcept { *this = std::move(other); }
     // The destination must be empty. Release an existing loan before assigning.
     Allocation& operator=(Allocation&& other) noexcept {
-      ABSL_DCHECK(!data);
+      BASE_DCHECK(!data);
       if (this != &other) {
         data = std::exchange(other.data, nullptr);
         size = std::exchange(other.size, 0);
@@ -40,7 +39,7 @@ class BufferPool {
     Allocation(const Allocation&) = delete;
     Allocation& operator=(const Allocation&) = delete;
     // The owner must explicitly Release before destroying a nonempty handle.
-    ~Allocation() { ABSL_DCHECK(!data); }
+    ~Allocation() { BASE_DCHECK(!data); }
     char* data = nullptr;
     size_t size = 0;
     // True only while this handle holds an outstanding loan.
@@ -70,8 +69,8 @@ class BufferPool {
 
   // Increase count/capacity, preserving borrowed addresses. Fields are accepted
   // independently; occupied old blocks are resized by later Maintain calls.
-  UpdateResult Update(absl::optional<size_t> min_block_count = absl::nullopt,
-                      absl::optional<size_t> block_capacity = absl::nullopt);
+  UpdateResult Update(std::optional<size_t> min_block_count = std::nullopt,
+                      std::optional<size_t> block_capacity = std::nullopt);
   // Borrow uninitialized bytes. Zero/unsupported sizes or allocation failure
   // return an empty handle. No pointer moves until its loan is released.
   Allocation Acquire(size_t requested_bytes);

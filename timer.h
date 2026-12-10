@@ -3,8 +3,7 @@
 
 #include <memory>
 
-#include "absl/functional/any_invocable.h"
-#include "absl/status/status.h"
+#include "base/status.h"
 #include "base/timestamp.h"
 
 namespace base {
@@ -12,7 +11,6 @@ namespace internal {
 struct ScheduledTask;
 }
 class EventLoop;
-using TimerCallback = absl::AnyInvocable<void()>;
 
 // Owner-thread-only, reusable, one-shot timer. Not automatically periodic.
 // SetDeadline reuses the same node and callback; the callback may rearm or
@@ -31,7 +29,7 @@ class Timer {
   // pending deadline preserves its place among equal-deadline entries. A new
   // deadline/cancel-and-set gets a new scheduling sequence. Past deadlines are
   // delivered by a later dispatch phase, never inline in this call.
-  absl::Status SetDeadline(Timestamp deadline);
+  base::Status SetDeadline(Timestamp deadline);
   // Idempotent. Removes the pending schedule but retains callback captures for
   // reuse. Does not abort a callback that has already started executing.
   void Cancel();

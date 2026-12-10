@@ -3,6 +3,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+
 #include "base/byte_reader.h"
 #include "base/byte_writer.h"
 
@@ -18,7 +19,7 @@ void ExpectExhausted(base::ByteReader* reader, size_t size) {
          reader->IsDoneReading());
   uint8_t value = 123;
   Expect(!reader->ReadUInt8(&value) && value == 123);
-  absl::string_view empty;
+  std::string_view empty;
   Expect(reader->ReadBytes(nullptr, 0) && reader->Seek(0) &&
          reader->ReadStringPiece(&empty, 0) && empty.empty());
   Expect(reader->ReadRemainingPayload().empty());
@@ -26,7 +27,7 @@ void ExpectExhausted(base::ByteReader* reader, size_t size) {
 
 template <typename T>
 void ExpectFixedWidthFailures(bool (base::ByteReader::*read)(T*),
-                              absl::string_view input) {
+                              std::string_view input) {
   // Cover every truncation, both at the start and after a successful read.
   for (size_t prefix : {size_t{0}, size_t{1}}) {
     for (size_t available = 0; available < sizeof(T); ++available) {
@@ -53,9 +54,9 @@ int main() {
   Expect(writer.WriteUInt64(0x0123456789abcdef));
   const std::string expected(
       "\x12\x34\x56\x78\x9a\xbc\xde\1\x23\x45\x67\x89\xab\xcd\xef", 15);
-  Expect(absl::string_view(writer.data(), writer.length()) == expected);
+  Expect(std::string_view(writer.data(), writer.length()) == expected);
   Expect(!writer.WriteUInt8(0) && bytes.front() == 'z' && bytes[16] == 'z');
-  base::ByteReader reader(absl::string_view(writer.data(), writer.length()));
+  base::ByteReader reader(std::string_view(writer.data(), writer.length()));
   uint8_t small = 0;
   uint16_t medium = 0;
   uint32_t large = 0;
@@ -88,7 +89,7 @@ int main() {
 
       base::ByteReader view_reader(expected.data(), size);
       Expect(view_reader.Seek(prefix));
-      absl::string_view view = expected;
+      std::string_view view = expected;
       Expect(!view_reader.ReadStringPiece(&view, 4));
       Expect(view.data() == expected.data() && view.size() == expected.size());
       ExpectExhausted(&view_reader, size);
@@ -106,7 +107,7 @@ int main() {
     base::ByteWriter encoded(8, bytes.data() + 1);
     Expect(encoded.WriteVarInt62(value));
     base::ByteReader decoded(
-        absl::string_view(encoded.data(), encoded.length()));
+        std::string_view(encoded.data(), encoded.length()));
     Expect(decoded.ReadVarInt62(&largest) && largest == value);
     for (size_t size = 0; size < encoded.length(); ++size) {
       base::ByteReader truncated(bytes.data() + 1, size);
@@ -133,11 +134,11 @@ int main() {
   Expect(nonminimal.ReadVarInt62(&largest) && largest == 1);
   base::ByteWriter quic(8, bytes.data());
   Expect(quic.WriteVarInt62(64) &&
-         absl::string_view(quic.data(), quic.length()) ==
+         std::string_view(quic.data(), quic.length()) ==
              std::string("\x40\x40", 2));
   Expect(!quic.WriteVarInt62(uint64_t{1} << 62) && quic.length() == 2);
   base::ByteReader view_reader(expected);
-  absl::string_view view;
+  std::string_view view;
   Expect(view_reader.ReadStringPiece(&view, 3) &&
          view.data() == expected.data());
   Expect(!view_reader.ReadStringPiece(&view, 20) && view.size() == 3 &&
@@ -146,9 +147,10 @@ int main() {
   base::ByteReader remaining_reader(expected);
   Expect(remaining_reader.Seek(3));
   Expect(remaining_reader.ReadRemainingPayload() ==
-         absl::string_view(expected).substr(3));
+         std::string_view(expected).substr(3));
   // Empty views retain their position in non-null storage, including after a
-  // failed read exhausts the reader. Null input must not use pointer arithmetic.
+  // failed read exhausts the reader. Null input must not use pointer
+  // arithmetic.
   for (size_t position : {size_t{0}, size_t{3}, expected.size()}) {
     base::ByteReader positioned(expected);
     Expect(positioned.Seek(position));
@@ -170,7 +172,8 @@ int main() {
   }
   Expect(view_reader.ReadStringPiece(&view, 0) && view.empty() &&
          view.data() == expected.data() + expected.size());
-  for (const char* input : {static_cast<const char*>(nullptr), expected.data()}) {
+  for (const char* input :
+       {static_cast<const char*>(nullptr), expected.data()}) {
     base::ByteReader zero_length(input, 0);
     view = expected;
     Expect(zero_length.ReadStringPiece(&view, 0) && view.empty() &&
@@ -185,7 +188,7 @@ int main() {
   Expect(empty.ReadBytes(nullptr, 0) && empty.Seek(0));
   Expect(empty.ReadRemainingPayload().empty() &&
          empty_writer.WriteBytes(nullptr, 0));
-  Expect(absl::string_view(empty_writer.data(), empty_writer.length()).empty());
+  Expect(std::string_view(empty_writer.data(), empty_writer.length()).empty());
   std::cout << "byte IO vectors, failure, unaligned and varint compatibility "
                "passed\n";
 }

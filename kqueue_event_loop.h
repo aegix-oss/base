@@ -2,8 +2,10 @@
 #define BASE_KQUEUE_EVENT_LOOP_H_
 
 #include <sys/event.h>
+
 #include <atomic>
 #include <cstdint>
+
 #include "base/event_loop.h"
 
 namespace base {
@@ -18,8 +20,8 @@ struct NativeCompletion {
 };
 
 // macOS backend. EVFILT_USER coalesces producer wakeups. Steady-clock deadlines
-// use the kevent timespec timeout; suspend-aware deadlines use one continuous
-// EVFILT_TIMER. Read/write readiness uses separate EV_CLEAR filters but shares
+// use the kevent timespec timeout. Read/write readiness uses separate EV_CLEAR
+// filters but shares
 // the common EventLoop listener and generation checks.
 class KqueueEventLoop final : public EventLoop {
  public:
@@ -31,30 +33,26 @@ class KqueueEventLoop final : public EventLoop {
   // Registers one native (fd, filter) pair, adding EV_ADD to caller flags.
   // The caller owns the fd and completion; removal does not close either.
   // Read/write filters may share a context, whose lifetime covers both filters.
-  absl::Status Register(int fd,
-                        int16_t filter,
-                        uint16_t flags,
+  base::Status Register(int fd, int16_t filter, uint16_t flags,
                         NativeCompletion& completion);
   // Removes only this filter, not other filters installed for the same fd.
-  absl::Status Unregister(int fd, int16_t filter);
+  base::Status Unregister(int fd, int16_t filter);
   void WakeUp() override;
 
  private:
-  friend absl::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
+  friend base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
       const Clock&);
   explicit KqueueEventLoop(const Clock& clock);
 
  private:
-  absl::Status Initialize();
+  base::Status Initialize();
   // Recompute relative time after EINTR; dispatch native callbacks before
   // returning to EventLoop's shared socket/timer processing phases.
-  absl::Status Wait(Timestamp deadline) override;
+  base::Status Wait(Timestamp deadline) override;
   static void OnWake(NativeCompletionEvent* event);
-  static void OnTimer(NativeCompletionEvent* event);
-  absl::Status AddSocketWatch(SocketFd fd,
-                              uint64_t id,
+  base::Status AddSocketWatch(SocketFd fd, uint64_t id,
                               SocketEventMask events) override;
-  absl::Status RemoveSocketWatch(SocketFd fd, uint64_t id) override;
+  base::Status RemoveSocketWatch(SocketFd fd, uint64_t id) override;
   static void OnSocketReady(NativeCompletionEvent* event);
   void ReclaimSocketWatches();
 
@@ -68,10 +66,7 @@ class KqueueEventLoop final : public EventLoop {
  private:
   std::atomic<bool> wake_pending_{false};
   Notification wake_;
-  // Cache only the continuous one-shot timer arm, not steady timespec waits.
-  Timestamp armed_deadline_ = Timestamp::Infinite();
   int port_ = -1;
-  Notification timer_;
 
  private:
   struct SocketWatch {
@@ -85,7 +80,7 @@ class KqueueEventLoop final : public EventLoop {
     bool active = true;
     bool reclaimable = false;
   };
-  absl::flat_hash_map<SocketFd, std::unique_ptr<SocketWatch>> socket_watches_;
+  base::flat_hash_map<SocketFd, std::unique_ptr<SocketWatch>> socket_watches_;
   // Successful removals wait for the native batch to finish; failed removals
   // keep their udata alive until the kqueue is closed.
   std::vector<std::unique_ptr<SocketWatch>> retired_socket_watches_;

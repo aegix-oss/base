@@ -1,11 +1,11 @@
-#include "base/tests/test_support.h"
-
 #include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <thread>
 #include <vector>
+
+#include "base/tests/test_support.h"
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
@@ -67,8 +67,7 @@ class Socket {
 
 class Listener : public base::SocketEventListener {
  public:
-  void OnSocketEvent(base::EventLoop* loop,
-                     base::SocketFd fd,
+  void OnSocketEvent(base::EventLoop* loop, base::SocketFd fd,
                      base::SocketEventMask events) override {
     REQUIRE(loop->IsOnLoopThread());
     ++calls;
@@ -81,8 +80,7 @@ class Listener : public base::SocketEventListener {
   }
   int calls = 0;
   int writes = 0;
-  absl::AnyInvocable<
-      void(base::EventLoop*, base::SocketFd, base::SocketEventMask)>
+  std::function<void(base::EventLoop*, base::SocketFd, base::SocketEventMask)>
       callback;
 };
 
@@ -124,9 +122,9 @@ void TestDatagramsAndLifetime() {
   REQUIRE(!loop->RegisterSocket(receiver.fd, 0, &listener).ok());
   REQUIRE(!loop->RegisterSocket(receiver.fd, kRead, nullptr).ok());
   REQUIRE_OK(loop->RegisterSocket(receiver.fd, kRead | kWrite, &listener));
-  REQUIRE(absl::IsAlreadyExists(
+  REQUIRE(base::IsAlreadyExists(
       loop->RegisterSocket(receiver.fd, kRead, &listener)));
-  REQUIRE(absl::IsFailedPrecondition(loop->RearmSocket(receiver.fd, kRead)));
+  REQUIRE(base::IsFailedPrecondition(loop->RearmSocket(receiver.fd, kRead)));
   RunUntil(*loop, [&] { return listener.writes > 0; });
   for (int burst = 1; burst <= 2; ++burst) {
     SendDatagram(sender, address);
@@ -139,7 +137,7 @@ void TestDatagramsAndLifetime() {
   }
   REQUIRE(listener.writes == writes);
   REQUIRE_OK(loop->UnregisterSocket(receiver.fd));
-  REQUIRE(absl::IsNotFound(loop->UnregisterSocket(receiver.fd)));
+  REQUIRE(base::IsNotFound(loop->UnregisterSocket(receiver.fd)));
 
   // Old queued notifications must not reach the replacement on the same fd.
   Listener replacement;
@@ -386,25 +384,23 @@ class LevelLoop : public base::EventLoop {
   int wakes = 0;
 
  private:
-  absl::Status Wait(base::Timestamp) override { return absl::OkStatus(); }
-  absl::Status AddSocketWatch(base::SocketFd,
-                              uint64_t id,
+  base::Status Wait(base::Timestamp) override { return base::OkStatus(); }
+  base::Status AddSocketWatch(base::SocketFd, uint64_t id,
                               base::SocketEventMask events) override {
     id_ = id;
     armed = events;
-    return absl::OkStatus();
+    return base::OkStatus();
   }
-  absl::Status UpdateSocketWatch(base::SocketFd,
-                                 uint64_t id,
+  base::Status UpdateSocketWatch(base::SocketFd, uint64_t id,
                                  base::SocketEventMask events) override {
     REQUIRE(id == id_);
     armed = events;
-    return absl::OkStatus();
+    return base::OkStatus();
   }
-  absl::Status RemoveSocketWatch(base::SocketFd, uint64_t id) override {
+  base::Status RemoveSocketWatch(base::SocketFd, uint64_t id) override {
     REQUIRE(id == id_);
     armed = 0;
-    return absl::OkStatus();
+    return base::OkStatus();
   }
   uint64_t id_ = 0;
 };

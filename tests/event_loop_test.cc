@@ -1,5 +1,3 @@
-#include "base/tests/test_support.h"
-
 #include <algorithm>
 #include <atomic>
 #include <limits>
@@ -7,7 +5,7 @@
 #include <thread>
 #include <vector>
 
-#include "absl/time/clock.h"
+#include "base/tests/test_support.h"
 
 namespace {
 void ClockAndTimestamp() {
@@ -518,7 +516,6 @@ void CancelledFirstProducerTask() {
 int main(int argc, char** argv) {
   if (argc > 1 && std::string(argv[1]) == "sync") {
     base::SyncClock(123000000);
-    REQUIRE(base::Clock::Get()->UsesSteadyClock());
     REQUIRE(base::Clock::Get()->Now().ToMicroseconds() >= 123000000);
     REQUIRE(base::Clock::Get()->Now().ToMicroseconds() < 124000000);
     auto loop = NewLoop();
