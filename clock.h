@@ -12,7 +12,6 @@ class Clock {
   static Clock* Get();
   Timestamp Now() const;
   Timestamp ApproximateNow() const { return Now(); }
-  constexpr bool UsesSteadyClock() const { return true; }
 };
 
 // Initialization only: synchronize before creating loops or retaining timestamps.
