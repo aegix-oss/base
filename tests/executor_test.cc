@@ -1,0 +1,386 @@
+#include "base/executor.h"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <thread>
+#include <vector>
+
+#include "base/tests/test_support.h"
+#include "base/thread_utils.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__linux__) || defined(__APPLE__)
+#include <pthread.h>
+#endif
+
+using namespace std::chrono_literals;
+template <class T>
+T Await(std::future<T>& future) {
+  REQUIRE(future.wait_for(5s) == std::future_status::ready);
+  return future.get();
+}
+template <class F>
+void LogicError(F&& function) {
+  try {
+    function();
+    REQUIRE(false);
+  } catch (const std::logic_error&) {
+  }
+}
+void CheckName() {
+#if defined(_WIN32)
+  using GetDescription = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+  const auto module = GetModuleHandleW(L"KernelBase.dll");
+  const auto get = module ? reinterpret_cast<GetDescription>(
+                                GetProcAddress(module, "GetThreadDescription"))
+                          : nullptr;
+  if (get) {
+    PWSTR name = nullptr;
+    REQUIRE(SUCCEEDED(get(GetCurrentThread(), &name)));
+    REQUIRE(std::wstring_view(name) == L"base-executor");
+    LocalFree(name);
+  }
+#elif defined(__linux__) || defined(__APPLE__)
+  char name[64]{};
+  REQUIRE(pthread_getname_np(pthread_self(), name, sizeof(name)) == 0);
+  REQUIRE(std::string_view(name) == "base-executor");
+#endif
+}
+struct Counts {
+  int copies = 0, moves = 0, calls = 0;
+};
+struct alignas(64) Callback {
+  Counts* counts;
+  std::array<char, 256> payload{};
+  explicit Callback(Counts& c) : counts(&c) {}
+  Callback(const Callback& other) : counts(other.counts) { ++counts->copies; }
+  Callback(Callback&& other) noexcept : counts(other.counts) {
+    ++counts->moves;
+  }
+  void operator()() & {
+    REQUIRE(reinterpret_cast<uintptr_t>(this) % alignof(Callback) == 0);
+    ++counts->calls;
+  }
+};
+
+struct PostCallback : Callback {
+  using Callback::Callback;
+  void operator()() && { Callback::operator()(); }
+};
+template <class F>
+concept CanPost = requires(base::Executor& executor, F&& f) {
+  executor.Post(std::forward<F>(f));
+};
+static_assert(CanPost<PostCallback>);
+static_assert(!CanPost<Callback>);  // EventLoop requires rvalue invocation.
+
+void CurrentThread() {
+  base::Executor executor("base-executor");
+  const auto caller = std::this_thread::get_id();
+  bool ran = false, native_ran = false;
+  int owned_value = 0;
+  executor.Post(
+      [p = std::make_unique<int>(7), &owned_value] { owned_value = *p; });
+  Counts count;
+  executor.Post(PostCallback(count));
+  REQUIRE(count.moves == 1 && count.copies == 0 && count.calls == 0);
+  executor.Post([&] {
+    REQUIRE(std::this_thread::get_id() == caller && executor.IsCurrentThread());
+    REQUIRE(executor.event_loop().IsOnLoopThread());
+    CheckName();
+    Callback inline_callback(count);
+    executor.Invoke(inline_callback);
+    REQUIRE(count.moves == 1 && count.copies == 0);
+    REQUIRE(executor.Invoke([] { return 42; }) == 42);
+    const auto mutable_callback = [n = 10]() mutable { return ++n; };
+    REQUIRE(executor.Invoke(mutable_callback) == 11);
+    LogicError([&] { executor.Join(); });
+    executor.event_loop().PostTask([&] { native_ran = true; }).Detach();
+    executor.Stop();
+    executor.Invoke([&] { ran = true; });
+  });
+  executor.Start(true);
+  REQUIRE(ran && native_ran && count.calls == 2 && owned_value == 7);
+  REQUIRE(!executor.IsCurrentThread());
+  executor.Join();
+  LogicError([&] { executor.Start(false); });
+  LogicError([&] { executor.Post([] {}); });
+  LogicError([&] { (void)executor.event_loop(); });
+}
+
+void WorkerThread() {
+  base::Executor executor("base-executor");
+  Counts rejected;
+  LogicError([&] { executor.Invoke(Callback(rejected)); });
+  REQUIRE(rejected.moves == 0 && rejected.copies == 0 && rejected.calls == 0);
+  LogicError([&] { executor.Invoke([] {}); });
+  LogicError([&] { (void)executor.event_loop(); });
+  std::promise<std::thread::id> identity;
+  auto identity_result = identity.get_future();
+  Counts before, after;
+  executor.Post(PostCallback(before));
+  executor.Post([&] {
+    CheckName();
+    identity.set_value(std::this_thread::get_id());
+  });
+  executor.Start(false);
+  const auto owner = Await(identity_result);
+  REQUIRE(owner != std::this_thread::get_id() && !executor.IsCurrentThread());
+  REQUIRE(before.calls == 1 && before.moves == 1 && before.copies == 0);
+  int owned_value = 0;
+  executor.Post(
+      [p = std::make_unique<int>(11), &owned_value] { owned_value = *p; });
+  executor.Post(PostCallback(after));
+  auto value =
+      executor.Invoke([p = std::make_unique<int>(17), owner]() mutable {
+        REQUIRE(std::this_thread::get_id() == owner);
+        return std::move(p);
+      });
+  REQUIRE(*value == 17 && owned_value == 11 && after.moves == 1 &&
+          after.copies == 0 && after.calls == 1);
+  Counts invoked_rvalue, invoked_lvalue;
+  executor.Invoke(Callback(invoked_rvalue));
+  REQUIRE(invoked_rvalue.calls == 1 && invoked_rvalue.moves == 0 &&
+          invoked_rvalue.copies == 0);
+  Callback lvalue(invoked_lvalue);
+  executor.Invoke(lvalue);
+  REQUIRE(invoked_lvalue.calls == 1 && invoked_lvalue.moves == 0 &&
+          invoked_lvalue.copies == 0);
+  std::atomic<bool> invoke_capture_destroyed_on_caller{false};
+  const auto caller = std::this_thread::get_id();
+  auto capture = std::shared_ptr<int>(new int(1), [&](int* p) {
+    invoke_capture_destroyed_on_caller = std::this_thread::get_id() == caller;
+    delete p;
+  });
+  executor.Invoke([capture = std::move(capture)] {});
+  REQUIRE(
+      invoke_capture_destroyed_on_caller);  // Invoke only borrows its input.
+  int borrowed = 9;
+  REQUIRE(&executor.Invoke([&]() -> int& { return borrowed; }) == &borrowed);
+  try {
+    executor.Invoke([] { throw std::runtime_error("invoke"); });
+    REQUIRE(false);
+  } catch (const std::runtime_error& e) {
+    REQUIRE(std::string_view(e.what()) == "invoke");
+  }
+  REQUIRE(executor.Invoke([] { return 23; }) == 23);
+  auto stateful = [n = 0]() mutable { return ++n; };
+  REQUIRE(executor.Invoke(stateful) == 1);
+  REQUIRE(executor.Invoke(stateful) ==
+          2);  // Invoke borrows the original object.
+  std::weak_ptr<int> delayed_capture;
+  bool delayed_ran = false;
+  executor.Invoke([&] {
+    auto capture = std::make_shared<int>(1);
+    delayed_capture = capture;
+    executor.event_loop()
+        .PostDelayedTask([capture, &delayed_ran] { delayed_ran = true; },
+                         base::TimeDelta::FromHours(1))
+        .Detach();
+  });
+  executor.Stop();
+  executor.Stop();
+  executor.Join();
+  executor.Join();
+  REQUIRE(!delayed_ran && delayed_capture.expired());
+  LogicError([&] { executor.Invoke([] {}); });
+  LogicError([&] { executor.Invoke(Callback(rejected)); });
+  REQUIRE(rejected.moves == 0 && rejected.copies == 0 && rejected.calls == 0);
+}
+
+void DirectEventLoopOrder() {
+  for (bool current : {true, false}) {
+    base::Executor executor;
+    std::vector<int> order;
+    LogicError([&] { executor.Invoke([&] { order.push_back(0); }); });
+    executor.Post([&] { order.push_back(1); });
+    executor.Post([&] {
+      order.push_back(2);
+      executor.Post([&] { order.push_back(3); });
+      executor.event_loop().PostTask([&] { order.push_back(4); }).Detach();
+      executor.Post([&] { order.push_back(5); });
+      executor.Stop();
+    });
+    executor.Start(current);
+    executor.Join();
+    REQUIRE((order == std::vector<int>{1, 2, 3, 4, 5}));
+  }
+}
+
+void DrainConcurrentProducers() {
+  base::Executor executor;
+  std::promise<void> entered, release;
+  auto ready = entered.get_future();
+  auto gate = release.get_future().share();
+  executor.Post([&] {
+    entered.set_value();
+    gate.wait();
+  });
+  executor.Start(false);
+  Await(ready);
+  std::atomic<int> accepted{0}, executed{0};
+  std::vector<std::thread> producers;
+  for (int t = 0; t < 4; ++t) {
+    producers.emplace_back([&] {
+      for (int i = 0; i < 1000; ++i) {
+        try {
+          executor.Post([&] { ++executed; });
+          ++accepted;
+        } catch (const std::logic_error&) {
+          break;
+        }
+      }
+    });
+  }
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (accepted.load() < 100 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  REQUIRE(accepted.load() >= 100);
+  executor.Stop();
+  for (auto& producer : producers) {
+    producer.join();
+  }
+  release.set_value();
+  executor.Join();
+  REQUIRE(executed == accepted);
+}
+
+struct OwnerDestruction {
+  std::thread::id owner;
+  std::atomic<bool>* correct;
+  ~OwnerDestruction() { *correct = std::this_thread::get_id() == owner; }
+};
+void ImmediateShutdown() {
+  base::Executor executor;
+  std::promise<std::thread::id> entered;
+  std::promise<void> release;
+  auto ready = entered.get_future();
+  auto gate = release.get_future().share();
+  executor.Post([&] {
+    entered.set_value(std::this_thread::get_id());
+    gate.wait();
+  });
+  executor.Start(false);
+  const auto owner = Await(ready);
+  std::atomic<bool> destroyed_on_owner{false};
+  std::atomic<int> executed{0};
+  auto captured = std::make_shared<OwnerDestruction>();
+  captured->owner = owner;
+  captured->correct = &destroyed_on_owner;
+  executor.Post([captured, &executed] { ++executed; });
+  captured.reset();
+  for (int i = 0; i < 20000; ++i) {
+    executor.Post([&] { ++executed; });
+  }
+  std::promise<void> invoking, finished;
+  auto invoking_result = invoking.get_future(),
+       finished_result = finished.get_future();
+  std::thread waiter([&] {
+    invoking.set_value();
+    try {
+      executor.Invoke([&] { ++executed; });
+      REQUIRE(false);
+    } catch (const std::future_error& e) {
+      REQUIRE(e.code() ==
+              std::make_error_code(std::future_errc::broken_promise));
+    } catch (const std::logic_error&) {
+    }
+    finished.set_value();
+  });
+  Await(invoking_result);
+  executor.Shutdown();
+  executor.Shutdown();
+  release.set_value();
+  executor.Join();
+  Await(finished_result);
+  waiter.join();
+  REQUIRE(executed == 0 && destroyed_on_owner);
+}
+
+void LifecycleAndErrors() {
+  {
+    base::Executor executor;
+    std::function<void()> empty;
+    try {
+      executor.Post(empty);
+      REQUIRE(false);
+    } catch (const std::invalid_argument&) {
+    }
+    try {
+      executor.Post(nullptr);
+      REQUIRE(false);
+    } catch (const std::invalid_argument&) {
+    }
+    int ran = 0;
+    executor.Post([&] { ++ran; });
+    executor.Stop();
+    executor.Start(true);
+    REQUIRE(ran == 1);
+  }
+  {
+    base::Executor executor;
+    auto owned = std::make_shared<int>(1);
+    std::weak_ptr<int> weak = owned;
+    executor.Post([owned] {});
+    owned.reset();
+    executor.Shutdown();
+    REQUIRE(weak.expired());
+    LogicError([&] { executor.Start(true); });
+  }
+  for (bool current : {true, false}) {
+    base::Executor executor;
+    executor.Post([] { throw std::runtime_error("post failure"); });
+    try {
+      executor.Start(current);
+      executor.Join();
+      REQUIRE(false);
+    } catch (const std::runtime_error& e) {
+      REQUIRE(std::string_view(e.what()) == "post failure");
+    }
+  }
+  {
+    base::Executor executor;
+    executor.Start(false);
+    executor.Post([] { throw std::runtime_error("running post failure"); });
+    try {
+      executor.Join();
+      REQUIRE(false);
+    } catch (const std::runtime_error& e) {
+      REQUIRE(std::string_view(e.what()) == "running post failure");
+    }
+  }
+  for (int i = 0; i < 30; ++i) {
+    base::Executor executor;
+    executor.Start(false);
+    if (i % 2) {
+      executor.Stop();
+      executor.Join();
+    }
+  }
+}
+void ShutdownFinishesCurrentTurn() {
+  base::Executor executor;
+  std::vector<int> order;
+  executor.Post([&] {
+    order.push_back(1);
+    executor.Post([&] { order.push_back(3); });  // A later EventLoop turn.
+    executor.Shutdown();
+  });
+  executor.Post(
+      [&] { order.push_back(2); });  // Already in the current snapshot.
+  executor.Start(true);
+  REQUIRE((order == std::vector<int>{1, 2}));
+}
+int main() {
+  CurrentThread();
+  WorkerThread();
+  DirectEventLoopOrder();
+  DrainConcurrentProducers();
+  ImmediateShutdown();
+  LifecycleAndErrors();
+  ShutdownFinishesCurrentTurn();
+}

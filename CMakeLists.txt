@@ -33,6 +33,7 @@ add_library(base STATIC
   clock.cc
   check.cc
   event_loop.cc
+  executor.cc
   scoped_task.cc
   logging.cc
   status.cc

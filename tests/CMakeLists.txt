@@ -21,6 +21,7 @@ foreach(name IN ITEMS
     status
     event_loop
     execution
+    executor
     native_queue
     socket_event_loop
     task_storage

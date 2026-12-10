@@ -7,6 +7,7 @@
 ## Features
 
 - Watch sockets for readiness using IOCP (default) or WFMO on Windows, epoll on Linux and Android, and kqueue on macOS.
+- Drive an EventLoop with `Executor`, either on the calling thread or on a named worker, using asynchronous `Post()` and synchronous `Invoke()`.
 - Schedule immediate or delayed work with `PostTask()` and `PostDelayedTask()`. The returned `ScopedTask` cancels pending work when destroyed. Keep it on the loop thread for cancellation, or call `Detach()` to let the task run independently of the handle.
 - Schedule a reusable one-shot timer with `CreateTimer()`. Set its absolute deadline using the loop's monotonic clock, then cancel or rearm it as needed.
 - Read and write binary data, including QUIC variable-length integers, with `ByteReader` and `ByteWriter`. Use `BufferPool` for reusable buffer storage.
@@ -102,3 +103,35 @@ cmake --build build-app --config Release --target hello
 ```
 
 Run `./build-app/hello` with a single-configuration generator or `.\build-app\Release\hello.exe` with Visual Studio.
+
+## Run with Executor
+
+```cpp
+#include "base/executor.h"
+
+int main() {
+  base::Executor worker("io-worker");
+  worker.Start(false);  // Returns after the worker's EventLoop is initialized.
+  worker.Post([] { /* asynchronous work */ });
+  const int result = worker.Invoke([] { return 42; });
+  worker.Stop();  // Close admission and drain accepted ordinary work.
+  worker.Join();
+
+  base::Executor current("main-loop");
+  current.Post([&] { current.Stop(); });  // Posting before Start is supported.
+  current.Start(true);  // Blocks on this thread until the loop exits.
+  return result == 42 ? 0 : 1;
+}
+```
+
+Each Executor runs once. Its EventLoop is created and destroyed on the thread that runs it. `event_loop()` is available only on that thread, for example inside `Post` or `Invoke`; use it there to register sockets or timers. Use Executor's lifecycle methods to stop the driver.
+
+`Post` uses a temporary queue only before EventLoop initialization. Startup submits that queue in order; all subsequent work forwards directly to `EventLoop::PostTask`, without an additional Executor node or queue. Only pre-start work needs extra storage (`unique_ptr` plus `packaged_task`). `Invoke` checks an atomic running flag before allocating a task/future, rejects an inactive loop with `std::logic_error`, and rechecks admission under the submission lock.
+
+`Stop()` rejects new submissions, drains accepted ordinary work and cancels remaining delayed work without waiting for future deadlines. `Shutdown()` rejects new submissions and requests exit after the current EventLoop turn: callbacks already in its snapshot may finish, and work left for later turns is cancelled. Neither interrupts a running callback. `Join()` waits for completion; it does not request stopping and cannot be called from a callback. The destructor requests `Shutdown()` and joins; call `Stop()` then `Join()` explicitly when draining is required.
+
+`Post` stores a callable once (one move for rvalues, one copy for lvalues), supports move-only captures, and invokes it as an rvalue, matching EventLoop. Adapt objects that only implement `operator() &` at the call site. `Invoke` synchronously borrows its callback: directly callable objects are neither moved nor copied, and mutable state changes affect the original object. A const object requiring a mutable call uses a local decayed copy. On the loop thread it executes inline; elsewhere `packaged_task` and `future` carry the result or exception. The original callable remains owned by the caller, including its eventual destruction. A cancelled invocation reports `std::future_error` with `broken_promise`. An uncaught `Post` exception stops the loop and propagates through `Join()` or `Start(true)` after cleanup. Submissions after closing throw `std::logic_error`.
+
+Serialize `Start`, `Join` and destruction externally. `Post`, `Invoke`, `Stop` and `Shutdown` support concurrent callers while the Executor remains alive. Stop producers before destruction, and never destroy the Executor from its own callback. Thread names are best effort; `Start(true)` changes the caller's name and does not restore it.
+
+Executor uses the existing logging sink: Info records construction, destruction, joining, start requests, loop readiness/exit and the first Stop/Shutdown request; Error records loop failures. Messages include the thread name and Executor address. Install a logger before starting work to receive them.
