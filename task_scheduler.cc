@@ -393,7 +393,7 @@ void TaskScheduler::RunTask(ScheduledTask& task) {
   if (!task.pending.load()) {
     return;
   }
-  if (!accepting()) {
+  if (!accepting() || (task.run_allowed && !*task.run_allowed)) {
     Cancel(task);
     return;
   }

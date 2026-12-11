@@ -6,6 +6,10 @@
 #include "base/status.h"
 #include "base/timestamp.h"
 
+#if BASE_ENABLE_COROUTINES
+#include "base/coroutine/timer_awaiter.h"
+#endif
+
 namespace base {
 namespace internal {
 struct ScheduledTask;
@@ -13,9 +17,10 @@ struct ScheduledTask;
 class EventLoop;
 
 // Owner-thread-only, reusable, one-shot timer. Not automatically periodic.
-// SetDeadline reuses the same node and callback; the callback may rearm or
-// destroy its Timer. A Timer may outlive the loop but cannot schedule after
-// loop destruction. It never owns or extends the lifetime of its EventLoop.
+// SetDeadline reuses the same scheduling node. In callback mode, the callback
+// may rearm or destroy its Timer. A Timer may outlive the loop but cannot
+// schedule after loop destruction; active coroutine waits must finish first.
+// It never owns or extends the lifetime of its EventLoop.
 class Timer {
  public:
   ~Timer();
@@ -30,19 +35,36 @@ class Timer {
   // deadline/cancel-and-set gets a new scheduling sequence. Past deadlines are
   // delivered by a later dispatch phase, never inline in this call.
   base::Status SetDeadline(Timestamp deadline);
-  // Idempotent. Removes the pending schedule but retains callback captures for
-  // reuse. Does not abort a callback that has already started executing.
+  // Idempotent. Removes the pending schedule. Callback mode retains captures
+  // for reuse and does not abort a callback that has already started executing.
+  // Coroutine mode completes a pending wait with Cancelled, without reentrancy.
   void Cancel();
   // False before initial SetDeadline, after Cancel/firing, or after loop death.
-  // The scheduler clears the pending state before invoking the callback.
+  // The scheduler clears the pending flag before invoking the callback.
   bool IsSet() const;
   // Returns Zero when unset; otherwise the scheduled absolute deadline.
   Timestamp deadline() const;
+
+#if BASE_ENABLE_COROUTINES
+  // Only timers created with EventLoop::CreateTimer() support async_wait.
+  // One waiter at a time; SetDeadline moves its expiry without completing it.
+  // Expiry returns OK; external Cancel/destruction returns Cancelled, deferred
+  // to a later dispatch phase. Corral cancellation removes the pending wait.
+  // Completion before registration is retained and consumed once. Unset,
+  // already-consumed, callback-mode, or concurrently awaited timers return
+  // FailedPrecondition. The EventLoop must outlive every active wait.
+  coro::TimerAwaiter async_wait();
+#endif
 
  private:
   friend class EventLoop;
   explicit Timer(std::shared_ptr<internal::ScheduledTask> task);
   std::shared_ptr<internal::ScheduledTask> task_;
+#if BASE_ENABLE_COROUTINES
+  explicit Timer(std::shared_ptr<coro::detail::TimerContext> context);
+  // Null for callback mode. A Timer's mode never changes after construction.
+  std::shared_ptr<coro::detail::TimerContext> wait_context_;
+#endif
 };
 }  // namespace base
 #endif  // BASE_TIMER_H_

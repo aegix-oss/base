@@ -17,6 +17,12 @@
 
 #include "base/event_loop.h"
 
+#if BASE_ENABLE_COROUTINES
+#include "base/coroutine/delayed_awaiter.h"
+#include "base/coroutine/spawn_scope.h"
+#include "base/coroutine/yield.h"
+#endif
+
 namespace base {
 
 // Owns one EventLoop and drives it on exactly one thread. The loop is created
@@ -38,6 +44,12 @@ class Executor final {
   Executor(const Executor&) = delete;
   Executor& operator=(const Executor&) = delete;
 
+  // Borrowed pointer to the Executor driving this thread, or nullptr outside
+  // an Executor run. Available to callbacks, coroutines and shutdown cleanup,
+  // including builds without coroutine support. Nested Start(true) temporarily
+  // replaces the current Executor and restores it on exit, including errors.
+  static Executor* Current() noexcept;
+
   // Asynchronous ordinary work. Before startup, saves work in a temporary
   // queue; once running, submits directly to EventLoop. Never runs inline.
   // The concrete callable is stored once: an rvalue moves once, an lvalue
@@ -56,7 +68,8 @@ class Executor final {
       std::lock_guard lock(mutex_);
       CheckAcceptingLocked();
       if (loop_) {
-        DetachTask(loop_->PostTask(std::forward<Callback>(callback)));
+        DetachTask(loop_->PostExecutorTask(std::forward<Callback>(callback),
+                                           &run_callbacks_));
         return;
       }
     }
@@ -79,6 +92,44 @@ class Executor final {
   void Post(std::nullptr_t) {
     throw std::invalid_argument("empty Executor callback");
   }
+
+#if BASE_ENABLE_COROUTINES
+  // Thread-safe submission through Post (including its pre-start queue).
+  // The root is owned by this Executor's nursery until it finishes. Function
+  // and decayed arguments live through completion; use std::ref deliberately.
+  // Results belong in awaited child tasks; roots must produce void. A root
+  // exception cancels the other roots and is rethrown by Join / Start(true).
+  template <class Function, class... Args>
+    requires(std::invocable<std::decay_t<Function>, std::decay_t<Args>...> &&
+             corral::Awaitable<std::invoke_result_t<std::decay_t<Function>,
+                                                    std::decay_t<Args>...>,
+                               void>)
+  void Spawn(Function&& function, Args&&... args) {
+    CheckCallback(function);
+    Post([this, function = std::forward<Function>(function),
+          arguments = std::tuple<std::decay_t<Args>...>(
+              std::forward<Args>(args)...)]() mutable {
+      std::apply(
+          [&](auto&&... values) {
+            spawn_scope_->Spawn(std::move(function),
+                                    std::forward<decltype(values)>(values)...);
+          },
+          std::move(arguments));
+    });
+  }
+
+  // Owner-thread-only leaf awaiters. Relative time starts at suspension;
+  // nonpositive durations and past deadlines still yield to a later turn.
+  // WaitUntil uses this EventLoop's monotonic clock, not wall-clock time;
+  // Timestamp::Zero is invalid and Infinite waits until cancelled.
+  coro::DelayedAwaiter WaitFor(TimeDelta delay) {
+    return coro::DelayedAwaiter(event_loop(), delay);
+  }
+  coro::DelayedAwaiter WaitUntil(Timestamp deadline) {
+    return coro::DelayedAwaiter(event_loop(), deadline);
+  }
+  coro::Yield Yield() { return coro::Yield(event_loop()); }
+#endif
 
   // Requires a running EventLoop; never enters the pre-start queue.
   // Borrows the supplied callback until this synchronous call returns; no move
@@ -122,7 +173,7 @@ class Executor final {
       if (!running_.load(std::memory_order_acquire)) {
         throw std::logic_error("Executor Invoke requires a running EventLoop");
       }
-      DetachTask(loop_->PostTask(std::move(task)));
+      DetachTask(loop_->PostExecutorTask(std::move(task), &run_callbacks_));
     }
     return result.get();
   }
@@ -133,8 +184,9 @@ class Executor final {
   // to the caller. No EventLoop is constructed on the wrong thread.
   void Start(bool current_thread);
   // Closes Executor admission immediately, then drains accepted ordinary work
-  // through an EventLoop fence before exiting. Does not wait for future timer
-  // deadlines; remaining delayed work is cancelled at teardown. Already due
+  // through an EventLoop fence before exiting. With coroutine support, also
+  // waits for accepted roots and their children (including coroutine timers).
+  // Ordinary delayed work is not waited for and is cancelled at teardown. Due
   // timers and callbacks in the current RunOnce may still run. Nonblocking,
   // idempotent, callable from a callback. Stop before Start drains prequeued
   // work when Start is subsequently called.
@@ -143,6 +195,10 @@ class Executor final {
   // snapshot may finish; tasks left for later turns are cancelled at teardown.
   // Does not interrupt a running callback. Nonblocking and idempotent;
   // before startup it discards pending work and prevents Start.
+  // With coroutine support, cancels the root nursery and continues driving
+  // internal completions until it closes. Executor Post/Invoke/Spawn callbacks
+  // queued for later turns are discarded. Cancellation is cooperative; an
+  // uncancellable wait can delay shutdown indefinitely.
   void Shutdown();
   // Waits for worker exit and rethrows any driver/Post exception. Does not
   // request stopping. No-op before Start; forbidden on the loop thread.
@@ -189,6 +245,10 @@ class Executor final {
   bool shutdown_requested_ = false;
   bool stop_fence_scheduled_ = false;
   bool stop_fence_reached_ = false;  // Owner thread only.
+  bool run_callbacks_ = true;  // Owner only; outlives all scheduled callbacks.
+#if BASE_ENABLE_COROUTINES
+  coro::SpawnScope* spawn_scope_ = nullptr;  // Borrowed, owner only.
+#endif
   std::exception_ptr startup_failure_;
   std::exception_ptr failure_;
 };

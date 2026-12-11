@@ -103,6 +103,9 @@ enum class TaskAction { kRun, kDestroy };
 // membership and non-atomic fields are managed by the owner after publication.
 // pending is atomic for handle queries; it does not make Cancel thread-safe.
 struct ScheduledTask {
+  // Optional owner-thread admission gate used by Executor during shutdown.
+  // The gate's owner must outlive the scheduler. Null means unrestricted.
+  const bool* run_allowed = nullptr;
   std::shared_ptr<SchedulerLifetime> lifetime;
   // One-shot captures are released on completion/cancellation. Reusable timers
   // keep their capture in ReusableTimerTask until the node is destroyed.
@@ -219,7 +222,8 @@ class TaskScheduler {
     requires(std::is_constructible_v<std::decay_t<Callback>, Callback &&> &&
              std::is_invocable_r_v<void, std::decay_t<Callback> &&>)
   std::shared_ptr<ScheduledTask> Post(Callback&& callback,
-                                      base::TimeDelta delay) {
+                                      base::TimeDelta delay,
+                                      const bool* run_allowed = nullptr) {
     if (IsEmptyCallback(callback)) {
       return nullptr;
     }
@@ -236,6 +240,7 @@ class TaskScheduler {
                   DelayedTaskAllocator<Node>(lifetime_->delayed_allocations),
                   std::forward<Callback>(callback))
             : std::make_shared<Node>(std::forward<Callback>(callback));
+    task->run_allowed = run_allowed;
     return Submit(std::move(task), delay, owner);
   }
   // Owner-only reusable node creation; initially absent from the deadline heap.

@@ -39,6 +39,7 @@ inline constexpr SocketEventMask kSocketEventWritable = 0x02;
 inline constexpr SocketEventMask kSocketEventError = 0x04;
 
 class EventLoop;
+class Executor;
 
 // Borrowed by RegisterSocket. Notifications run on the loop's owner thread;
 // they report readiness and never consume socket data on behalf of the caller.
@@ -110,7 +111,12 @@ class EventLoop {
   [[nodiscard]] StatusOr<std::unique_ptr<Timer>> CreateTimer(std::nullptr_t) {
     return ValidateTimer(true);
   }
-  
+#if BASE_ENABLE_COROUTINES
+  // Owner only. Coroutine mode: no user callback, await Timer::async_wait().
+  // The mode is fixed at creation; the callback overload remains callback-only.
+  [[nodiscard]] StatusOr<std::unique_ptr<Timer>> CreateTimer();
+#endif
+
   template <class Callback>
     requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
              std::is_invocable_r_v<void, std::decay_t<Callback>&>)
@@ -233,6 +239,14 @@ class EventLoop {
 
  private:
   ScopedTask FinishPost(std::shared_ptr<internal::ScheduledTask> task);
+  friend class Executor;
+  // Executor can discard its ordinary submissions while the same EventLoop
+  // continues to service coroutine cancellation/I/O completion callbacks.
+  template <class Callback>
+  ScopedTask PostExecutorTask(Callback&& callback, const bool* run_allowed) {
+    return FinishPost(scheduler_.Post(std::forward<Callback>(callback),
+                                      TimeDelta::Zero(), run_allowed));
+  }
   ScopedTask RejectEmptyTask();
   Status ValidateTimer(bool empty);
   Status ValidateExecution(bool empty);

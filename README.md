@@ -8,13 +8,14 @@
 
 - Watch sockets for readiness using IOCP (default) or WFMO on Windows, epoll on Linux and Android, and kqueue on macOS.
 - Drive an EventLoop with `Executor`, either on the calling thread or on a named worker, using asynchronous `Post()` and synchronous `Invoke()`.
+- Use corral tasks through `Executor::Spawn()`, `WaitFor()`, `WaitUntil()` and `Yield()`. Coroutine support is enabled by default.
 - Schedule immediate or delayed work with `PostTask()` and `PostDelayedTask()`. The returned `ScopedTask` cancels pending work when destroyed. Keep it on the loop thread for cancellation, or call `Detach()` to let the task run independently of the handle.
 - Schedule a reusable one-shot timer with `CreateTimer()`. Set its absolute deadline using the loop's monotonic clock, then cancel or rearm it as needed.
 - Read and write binary data, including QUIC variable-length integers, with `ByteReader` and `ByteWriter`. Use `BufferPool` for reusable buffer storage.
 
 ## Build and run
 
-Run the following commands from the root of the `base` repository. You need CMake 3.19 or later, C++20 with exceptions enabled, and a standard library providing `std::format`. The default build downloads no dependencies and does not link Abseil. If your standard library lacks `std::format`, use `-DBASE_USE_FMT=ON` with an installed fmt CMake package. Tests, examples and microbenchmarks (`BASE_BUILD_BENCHMARKS`) are off by default.
+Run the following commands from the root of the `base` repository. You need CMake 3.19 or later, C++20 with exceptions enabled, and a standard library providing `std::format`. `BASE_ENABLE_COROUTINES` defaults to ON: [cmake/corral.cmake](cmake/corral.cmake) fetches a pinned corral revision into `coroutine/corral/`, requiring Git and network access on initial configuration. Set `-DBASE_ENABLE_COROUTINES=OFF` to disable fetching and omit the coroutine APIs. For offline builds, set `-DFETCHCONTENT_SOURCE_DIR_BASE_CORRAL=/path/to/corral` to an existing upstream checkout. The build does not link Abseil. If your standard library lacks `std::format`, use `-DBASE_USE_FMT=ON` with an installed fmt CMake package. Tests, examples and microbenchmarks (`BASE_BUILD_BENCHMARKS`) are off by default.
 
 ### Migration from Abseil
 
@@ -128,10 +129,14 @@ Each Executor runs once. Its EventLoop is created and destroyed on the thread th
 
 `Post` uses a temporary queue only before EventLoop initialization. Startup submits that queue in order; all subsequent work forwards directly to `EventLoop::PostTask`, without an additional Executor node or queue. Only pre-start work needs extra storage (`unique_ptr` plus `packaged_task`). `Invoke` checks an atomic running flag before allocating a task/future, rejects an inactive loop with `std::logic_error`, and rechecks admission under the submission lock.
 
-`Stop()` rejects new submissions, drains accepted ordinary work and cancels remaining delayed work without waiting for future deadlines. `Shutdown()` rejects new submissions and requests exit after the current EventLoop turn: callbacks already in its snapshot may finish, and work left for later turns is cancelled. Neither interrupts a running callback. `Join()` waits for completion; it does not request stopping and cannot be called from a callback. The destructor requests `Shutdown()` and joins; call `Stop()` then `Join()` explicitly when draining is required.
+`Stop()` rejects new submissions, drains accepted ordinary work, and waits for coroutine roots and their children (including coroutine timers). Ordinary delayed work is not guaranteed to execute. `Shutdown()` rejects new submissions and cancels the nursery after the current EventLoop turn: callbacks already in its snapshot may finish, and Executor work left for later turns is discarded. Necessary EventLoop completions continue until the nursery closes. Cancellation is cooperative; an uncancellable operation can delay exit indefinitely. Neither method interrupts a running callback. `Join()` waits for completion; it does not request stopping and cannot be called from a callback. The destructor requests `Shutdown()` and joins; call `Stop()` then `Join()` explicitly when draining is required.
 
 `Post` stores a callable once (one move for rvalues, one copy for lvalues), supports move-only captures, and invokes it as an rvalue, matching EventLoop. Adapt objects that only implement `operator() &` at the call site. `Invoke` synchronously borrows its callback: directly callable objects are neither moved nor copied, and mutable state changes affect the original object. A const object requiring a mutable call uses a local decayed copy. On the loop thread it executes inline; elsewhere `packaged_task` and `future` carry the result or exception. The original callable remains owned by the caller, including its eventual destruction. A cancelled invocation reports `std::future_error` with `broken_promise`. An uncaught `Post` exception stops the loop and propagates through `Join()` or `Start(true)` after cleanup. Submissions after closing throw `std::logic_error`.
 
 Serialize `Start`, `Join` and destruction externally. `Post`, `Invoke`, `Stop` and `Shutdown` support concurrent callers while the Executor remains alive. Stop producers before destruction, and never destroy the Executor from its own callback. Thread names are best effort; `Start(true)` changes the caller's name and does not restore it.
 
 Executor uses the existing logging sink: Info records construction, destruction, joining, start requests, loop readiness/exit and the first Stop/Shutdown request; Error records loop failures. Messages include the thread name and Executor address. Install a logger before starting work to receive them.
+
+## Coroutine APIs
+
+Linking `base::base` propagates `BASE_ENABLE_COROUTINES=1` or `0`; all consumers must use the same configuration. Only enabled builds declare `Spawn`, `WaitFor`, `WaitUntil`, and `Yield`. `Spawn` accepts a callable producing a void corral awaitable and owns the callable/arguments until completion. Use `co_await` on `corral::Task<T>` inside the root to obtain results. Waits and yields are owner-thread-only. A root exception cancels the other roots and is rethrown by `Join()` or `Start(true)`. See [the integration notes](coroutine/README.md) and [coroutine tests](tests/coroutine_test.cc).

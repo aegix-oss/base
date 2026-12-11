@@ -8,13 +8,14 @@
 
 - 监听 socket 就绪事件。Windows 默认使用 IOCP，也可选用 WFMO；Linux 和 Android 使用 epoll，macOS 使用 kqueue。
 - 通过 `Executor` 在当前线程或指定名称的工作线程上驱动 EventLoop，支持异步 `Post()` 和同步 `Invoke()`。
+- 默认启用 corral 协程集成，提供 `Executor::Spawn()`、`WaitFor()`、`WaitUntil()` 和 `Yield()`，支持 corral 的任务组合与取消。
 - 通过 `PostTask()` 和 `PostDelayedTask()` 投递普通任务和延迟任务。返回的 `ScopedTask` 析构时会取消待执行任务。需要取消时，在事件循环线程持有句柄；希望任务独立执行时，调用 `Detach()`。
 - 通过 `CreateTimer()` 创建可复用的单次定时器。使用事件循环的单调时钟设置绝对截止时间，之后可取消或重新设定。
 - 使用 `ByteReader` 和 `ByteWriter` 读写二进制数据，包括 QUIC 变长整数；使用 `BufferPool` 复用缓冲区。
 
 ## 编译与运行
 
-在 `base` 仓库根目录执行以下命令。需要 CMake 3.19 或更高版本、启用异常的 C++20 编译器，以及提供 `std::format` 的标准库。默认构建不下载依赖、不链接 Abseil。标准库缺少 `std::format` 时，可安装 fmt 的 CMake 包并设置 `-DBASE_USE_FMT=ON`。测试、示例和微基准（`BASE_BUILD_BENCHMARKS`）默认关闭。
+在 `base` 仓库根目录执行以下命令。需要 CMake 3.19 或更高版本、启用异常的 C++20 编译器，以及提供 `std::format` 的标准库。`BASE_ENABLE_COROUTINES` 默认开启，首次配置需要 Git 和网络，由 [cmake/corral.cmake](cmake/corral.cmake) 下载固定版本的 corral 到 `coroutine/corral/`。设置 `-DBASE_ENABLE_COROUTINES=OFF` 后不下载 corral，也不提供协程 API。离线构建可传入 `-DFETCHCONTENT_SOURCE_DIR_BASE_CORRAL=/path/to/corral` 指定已有上游仓库目录。构建不链接 Abseil。标准库缺少 `std::format` 时，可安装 fmt 的 CMake 包并设置 `-DBASE_USE_FMT=ON`。测试、示例和微基准（`BASE_BUILD_BENCHMARKS`）默认关闭。
 
 ### 从 Abseil 迁移
 
@@ -130,10 +131,36 @@ int main() {
 
 `Post` 只在 EventLoop 初始化前进入暂存队列，启动时按顺序投递；运行后直接转发到 `EventLoop::PostTask`，不增加 Executor 节点或队列。仅启动前的任务需要额外存储（`unique_ptr` 加 `packaged_task`）。`Invoke` 在创建任务和 future 前检查原子运行标志，未运行时直接抛出 `std::logic_error`；投递时在锁内再次检查关闭状态。
 
-`Stop()` 立即关闭投递，执行已接收的普通任务后退出；不等待将来的定时器截止时间，退出时取消剩余延迟任务。`Shutdown()` 关闭投递并请求在当前一轮 EventLoop 完成后退出：已进入本轮快照的回调仍可能执行，后续轮次的任务会取消。两者都不会中断正在执行的回调。`Join()` 只等待结束，不请求退出，也不能在回调中调用。析构执行 `Shutdown()` 并等待退出；需要排空时，应显式调用 `Stop()` 再 `Join()`。
+`Stop()` 立即关闭投递，排空已接收的普通任务，并等待协程根任务及其子任务结束；协程等待的定时器也会等待，普通延迟任务则不保证执行。`Shutdown()` 关闭投递，在当前一轮 EventLoop 完成后取消协程；已进入本轮快照的回调仍可能执行，后续轮次的 Executor 普通任务会取消。必要的 EventLoop 完成通知继续处理，直到 Nursery 关闭。取消是协作式的，不支持取消的等待可能延迟退出。两者都不会中断正在执行的回调。`Join()` 只等待结束，不请求退出，也不能在回调中调用。析构执行 `Shutdown()` 并等待退出；需要排空时，应显式调用 `Stop()` 再 `Join()`。
 
 `Post` 保存回调时右值移动一次、左值复制一次，支持 move-only 捕获，并沿用 EventLoop 的右值调用约束；仅提供 `operator() &` 的对象由调用方适配。`Invoke` 同步借用回调，可直接调用的对象不发生复制或移动，修改其内部状态会作用于原对象；const 对象需要非 const 调用时会创建一个局部副本。同线程直接执行，跨线程通过 `packaged_task` 和 `future` 传递结果或异常；原回调的所有权及析构仍归调用方。被取消的同步调用会收到带有 `broken_promise` 的 `std::future_error`。`Post` 回调未捕获的异常会停止循环，并在清理后通过 `Join()` 或 `Start(true)` 重新抛出。关闭后的投递抛出 `std::logic_error`。
 
 `Start`、`Join` 和析构须由调用方串行执行。对象存活期间，`Post`、`Invoke`、`Stop` 和 `Shutdown` 支持并发调用。析构前先停止生产者，不要在自身回调中销毁 Executor。线程名称设置受操作系统限制；`Start(true)` 会设置调用线程名称，退出时不恢复。
 
 Executor 使用现有 logging 模块：Info 记录构造、析构、等待线程退出、启动请求、循环就绪/退出及首次 Stop/Shutdown 请求；Error 记录循环失败。日志包含线程名称和 Executor 地址，需在启动任务前安装 logger 才会输出。
+
+## 协程 API
+
+链接 `base::base` 会传递 `BASE_ENABLE_COROUTINES=1` 或 `0`，所有调用方须使用一致配置。以下 API 仅在启用时声明；使用说明和取消约束见 [coroutine/README.md](coroutine/README.md)。
+
+```cpp
+#include "base/executor.h"
+
+#if BASE_ENABLE_COROUTINES
+corral::Task<void> Work(base::Executor& executor) {
+  co_await executor.WaitFor(base::TimeDelta::FromMilliseconds(10));
+  const auto deadline = executor.event_loop().clock().Now()
+      + base::TimeDelta::FromMilliseconds(10);
+  co_await executor.WaitUntil(deadline);
+  co_await executor.Yield();
+}
+
+int main() {
+  base::Executor executor;
+  executor.Start(false);
+  executor.Spawn(Work, std::ref(executor));
+  executor.Stop();
+  executor.Join();
+}
+#endif
+```

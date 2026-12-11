@@ -5,6 +5,25 @@
 #include "base/thread_utils.h"
 
 namespace base {
+namespace {
+thread_local Executor* current_executor = nullptr;
+
+class CurrentExecutorGuard {
+ public:
+  explicit CurrentExecutorGuard(Executor* executor) noexcept
+      : previous_(std::exchange(current_executor, executor)) {}
+  ~CurrentExecutorGuard() { current_executor = previous_; }
+  CurrentExecutorGuard(const CurrentExecutorGuard&) = delete;
+  CurrentExecutorGuard& operator=(const CurrentExecutorGuard&) = delete;
+
+ private:
+  Executor* previous_;
+};
+}  // namespace
+
+Executor* Executor::Current() noexcept {
+  return current_executor;
+}
 
 Executor::Executor(std::string thread_name)
     : thread_name_(std::move(thread_name)) {
@@ -43,11 +62,12 @@ void Executor::CheckAcceptingLocked() const {
 
 void Executor::PostPendingLocked(std::packaged_task<void()>& pending) {
   auto result = pending.get_future();
-  DetachTask(loop_->PostTask(
+  DetachTask(loop_->PostExecutorTask(
       [task = std::move(pending), result = std::move(result)]() mutable {
         task();
         result.get();  // Preserve Post's exception propagation to the driver.
-      }));
+      },
+      &run_callbacks_));
 }
 
 void Executor::Start(bool current_thread) {
@@ -82,11 +102,15 @@ void Executor::Start(bool current_thread) {
 }
 
 std::exception_ptr Executor::Run() {
+  CurrentExecutorGuard current(this);
   {
     std::lock_guard lock(mutex_);
     owner_ = std::this_thread::get_id();
   }
   std::unique_ptr<EventLoop> owned_loop;
+#if BASE_ENABLE_COROUTINES
+  std::unique_ptr<coro::SpawnScope> owned_spawn_scope;
+#endif
   std::exception_ptr failure;
   try {
     if (!thread_name_.empty()) {
@@ -102,6 +126,10 @@ std::exception_ptr Executor::Run() {
       throw std::runtime_error(created.status().ToString());
     }
     owned_loop = std::move(*created);
+#if BASE_ENABLE_COROUTINES
+    owned_spawn_scope = std::make_unique<coro::SpawnScope>(*owned_loop);
+    spawn_scope_ = owned_spawn_scope.get();
+#endif
     {
       std::lock_guard lock(mutex_);
       loop_ = owned_loop.get();
@@ -118,11 +146,23 @@ std::exception_ptr Executor::Run() {
     LOGI("Executor '{}' ({}) EventLoop ready: backend={}", thread_name_,
          static_cast<const void*>(this), owned_loop->wait_mechanism());
     for (;;) {
+#if BASE_ENABLE_COROUTINES
+      if (owned_spawn_scope->failure()) {
+        failure = owned_spawn_scope->failure();
+        break;
+      }
+#endif
       {
         std::lock_guard lock(mutex_);
-        if (shutdown_requested_ || stop_fence_reached_) {
+        if (shutdown_requested_) {
           break;
         }
+        if (stop_fence_reached_
+#if BASE_ENABLE_COROUTINES
+            && owned_spawn_scope->empty()
+#endif
+        )
+          break;
         if (stop_requested_ && !stop_fence_scheduled_) {
           // All Executor submissions precede this fence: Stop closes admission
           // under the same mutex used to submit directly to EventLoop.
@@ -150,6 +190,35 @@ std::exception_ptr Executor::Run() {
          static_cast<const void*>(this));
   }
 
+  // Close admission before cancellation can resume user cleanup code. Do not
+  // hold mutex_ while calling corral: cancellation may finish synchronously.
+  {
+    std::lock_guard lock(mutex_);
+    stop_requested_ = true;
+  }
+  run_callbacks_ = false;
+#if BASE_ENABLE_COROUTINES
+  if (owned_spawn_scope) {
+    owned_spawn_scope->Close();
+    while (!owned_spawn_scope->closed()) {
+      try {
+        auto status = owned_loop->RunOnce();
+        if (!status.ok()) {
+          throw std::runtime_error(status.ToString());
+        }
+      } catch (...) {
+        if (!failure) {
+          failure = std::current_exception();
+        }
+      }
+    }
+    if (!failure) {
+      failure = owned_spawn_scope->failure();
+    }
+    spawn_scope_ = nullptr;
+    owned_spawn_scope.reset();
+  }
+#endif
   running_.store(false, std::memory_order_release);
   std::vector<std::packaged_task<void()>> cancelled;
   {

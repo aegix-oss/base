@@ -1,0 +1,153 @@
+# corral integration
+
+`base::Executor` owns the EventLoop and thread. corral owns coroutine frames,
+child task relationships, cancellation propagation and combiners. The adapter
+does not modify corral or introduce completion tokens.
+
+## Build
+
+`BASE_ENABLE_COROUTINES` defaults to `ON`. `../cmake/corral.cmake` uses
+FetchContent to fetch `https://github.com/hudson-trading/corral.git`, pinned to
+`e9ece78359266efa79fb83a4947cf648f4779fb8`, into `corral/`. The downloaded tree
+is ignored by Git; its MIT license is in `corral/COPYING`.
+
+The upstream test/example projects are not configured. No Asio, Catch2 or
+other upstream example dependency is downloaded. An offline checkout can be
+selected with `FETCHCONTENT_SOURCE_DIR_BASE_CORRAL`.
+
+When `BASE_ENABLE_COROUTINES=OFF`, CMake neither fetches corral nor compiles
+the coroutine sources, and neither Executor nor Timer declares coroutine APIs.
+The public target supplies the feature macro as 1 or 0. Do not change it
+independently in an application: it also affects Executor's class layout.
+
+## APIs
+
+`Executor::Current()` returns the Executor driving the calling thread, or
+`nullptr` outside an Executor run. It is also available without coroutine
+support. Roots, awaited children, nursery children and ordinary callbacks can
+use it without passing an Executor reference through every function:
+
+```cpp
+corral::Task<void> Work() {
+  auto* executor = base::Executor::Current();
+  co_await executor->WaitFor(base::TimeDelta::FromMilliseconds(100));
+  co_await executor->Yield();
+}
+// Submit Work with executor.Spawn(Work).
+```
+
+The pointer is borrowed and thread-local. It remains available during shutdown
+cleanup. A nested current-thread Executor temporarily replaces it and restores
+the outer value on exit, including exception paths. It does not propagate to
+unrelated threads and does not extend the Executor's lifetime.
+
+* `Spawn(function, args...)` posts a root into the Executor's nursery. Like
+  `Post`, it supports submission before `Start`, move-only state and concurrent
+  producers. Submission never invokes the task inline. The callable must
+  produce a void corral awaitable; value-returning tasks are awaited inside it.
+  Arguments are decayed and owned, unless explicitly wrapped in `std::ref`.
+* `WaitFor(TimeDelta)` starts its duration when awaited. Nonpositive durations
+  complete in a later turn. Infinite durations remain pending until cancelled.
+* `WaitUntil(Timestamp)` uses the owning EventLoop's monotonic clock domain.
+  Past deadlines still yield; Zero is invalid, and Infinite is cancellable.
+  At suspension, a finite deadline is converted to a remaining delay for
+  `PostDelayedTask`; its subsequent clock sample can shift delivery slightly
+  later than the original deadline.
+* `Yield()` posts a continuation to a later EventLoop turn, allowing I/O and
+  other work to run. It does not just spin corral's ready queue.
+
+DelayedAwaiter and yield objects must be constructed and awaited on the owning Executor
+thread, and cannot outlive the loop. Their callbacks never access the awaiter
+after resuming it, since resumption may destroy its coroutine frame.
+`DelayedAwaiter` uses a one-shot `PostDelayedTask` held by `ScopedTask`, which cancels the
+continuation when the wait is cancelled or destroyed. Nonpositive delays use
+the ordinary task queue; positive delays share the scheduler's timer heap.
+
+Use corral's `Task<T>`, `CORRAL_WITH_NURSERY`, `anyOf`, `allOf`, `TaskStarted`,
+`Shared`, `Event` and `Channel` directly. These objects belong to a single
+thread; do not signal or cancel them directly from a producer thread.
+
+## Coroutine Timer
+
+`EventLoop::CreateTimer(callback)` creates a callback-only Timer;
+`EventLoop::CreateTimer()` creates a coroutine-only Timer. Each instance keeps
+its mode for life. The no-argument overload and `Timer::async_wait()` are
+available only with `BASE_ENABLE_COROUTINES=1`.
+
+```cpp
+corral::Task<base::Status> Tick(base::Executor& executor) {
+  auto& loop = executor.event_loop();
+  auto created = loop.CreateTimer();
+  if (!created.ok()) co_return created.status();
+  auto timer = std::move(*created);
+  auto status = timer->SetDeadline(
+      loop.clock().Now() + base::TimeDelta::FromMilliseconds(100));
+  if (!status.ok()) co_return status;
+  co_return co_await timer->async_wait();
+}
+```
+
+Only one coroutine may wait on a Timer at a time, on its EventLoop thread.
+`SetDeadline` moves the current wait earlier or later without completing it.
+Past deadlines dispatch later; infinity suspends expiry until rearmed or
+cancelled. Invalid deadlines leave the existing schedule unchanged.
+
+Expiry returns OK. External `Cancel()` or Timer destruction completes an active
+wait with Cancelled in a later dispatch phase, never inside Cancel/destruction.
+An expiry or cancellation before registration is retained and consumed once.
+An unset/already-consumed Timer, callback-mode Timer, or second concurrent wait
+returns FailedPrecondition. Re-arm explicitly before waiting again.
+
+Corral cancellation removes the wait and its pending schedule synchronously,
+without a later resumption. If an old wait has already completed and the Timer
+has been rearmed, cancelling the old wait preserves the new schedule/result.
+The shared `TimerContext` survives Timer destruction, but never keeps the loop
+alive: every active wait must finish or be cancelled before loop destruction.
+
+Coroutine mode reuses the Timer's native scheduling node. A second reusable
+notification node defers cancellation delivery and remains usable after the
+loop stops accepting ordinary tasks; it does not schedule a second timeout.
+Both nodes are reused across waits and hold only weak context references.
+
+## Ownership and cancellation
+
+`SpawnScope` encapsulates one `corral::UnsafeNursery` as the boundary to existing
+callback code. Root wrappers catch exceptions and save the first failure for
+Executor's existing `Join`/`Start(true)` reporting path. Cancellation itself is
+not an exception in corral: it propagates through the task tree and destroys
+locals; use RAII for synchronous cleanup.
+
+`Stop` closes external admission, drains accepted ordinary callbacks through
+the existing fence and waits until the nursery is empty. Thus accepted roots
+may continue waiting on timers or yielding after Stop.
+
+`Shutdown` begins nursery cancellation after the current EventLoop turn and
+uses `UnsafeNursery::asyncClose` to observe completion. It keeps the loop alive
+until cancellation finishes. An owner-thread gate on Executor submissions
+discards pending Post/Invoke/Spawn callbacks during this drain; raw EventLoop
+I/O completions remain usable. A discarded Invoke still reports broken_promise.
+No extra callable wrapper or capture allocation is added to Post's running path.
+
+The scope is destroyed only after it has closed, before the EventLoop. A task
+that refuses cancellation can delay shutdown indefinitely. Custom awaiters must
+implement corral's cancellation protocol correctly, retain native I/O storage
+until cancellation is confirmed, and arrange to deliver confirmations on the
+owner thread. Avoid using Executor::Post for those internal confirmations once
+admission is closed; use the still-live EventLoop on its documented terms.
+
+Only EventLoop identity is adapted; `corral::run(EventLoop&, ...)` is not
+provided. Executor already drives that loop, so a second/nested driver would
+violate EventLoop's ownership contract.
+
+## Validation
+
+`tests/coroutine_test.cc` covers task results and capture lifetime, timer
+deadlines, yielding, combiners, nursery startup/join, same-batch timer
+cancellation, delayed cancellation confirmations, root exceptions, concurrent
+Spawn/Stop, and shutdown of tasks queued before startup. `executor_test.cc`
+also checks at compile time that all four APIs are present only in enabled
+builds, and retains the existing Post/Invoke/lifecycle regression tests.
+`coroutine_timer_test.cc` additionally covers mode exclusivity, rearming while
+waiting, single-consumer completion, cancellation, destruction, admission stop,
+same-batch invalidation, and retaining a newly armed timer after an old wait is
+cancelled. The disabled build checks both coroutine Timer APIs are absent.

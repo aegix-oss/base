@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <coroutine>
 #include <future>
 #include <thread>
 #include <vector>
@@ -17,6 +18,30 @@
 #endif
 
 using namespace std::chrono_literals;
+struct CoroutineApiAwaiter {
+  bool await_ready() const noexcept;
+  void await_suspend(std::coroutine_handle<>);
+  void await_resume();
+};
+struct CoroutineApiFactory {
+  CoroutineApiAwaiter operator()() const;
+};
+template <class E>
+concept HasCoroutineApi = requires(E& ex) {
+  ex.Spawn(CoroutineApiFactory{});
+  ex.WaitFor(base::TimeDelta::Zero());
+  ex.WaitUntil(base::Timestamp::Infinite());
+  (ex.Yield)();
+};
+static_assert(HasCoroutineApi<base::Executor> == bool(BASE_ENABLE_COROUTINES));
+template <class L, class T>
+concept HasCoroutineTimerApi = requires(L& loop, T& timer) {
+  loop.CreateTimer();
+  timer.async_wait();
+};
+static_assert(HasCoroutineTimerApi<base::EventLoop, base::Timer> ==
+              bool(BASE_ENABLE_COROUTINES));
+
 template <class T>
 T Await(std::future<T>& future) {
   REQUIRE(future.wait_for(5s) == std::future_status::ready);
@@ -89,6 +114,7 @@ void CurrentThread() {
   REQUIRE(count.moves == 1 && count.copies == 0 && count.calls == 0);
   executor.Post([&] {
     REQUIRE(std::this_thread::get_id() == caller && executor.IsCurrentThread());
+    REQUIRE(base::Executor::Current() == &executor);
     REQUIRE(executor.event_loop().IsOnLoopThread());
     CheckName();
     Callback inline_callback(count);
@@ -103,6 +129,7 @@ void CurrentThread() {
     executor.Invoke([&] { ran = true; });
   });
   executor.Start(true);
+  REQUIRE(base::Executor::Current() == nullptr);
   REQUIRE(ran && native_ran && count.calls == 2 && owned_value == 7);
   REQUIRE(!executor.IsCurrentThread());
   executor.Join();
@@ -124,10 +151,12 @@ void WorkerThread() {
   executor.Post(PostCallback(before));
   executor.Post([&] {
     CheckName();
+    REQUIRE(base::Executor::Current() == &executor);
     identity.set_value(std::this_thread::get_id());
   });
   executor.Start(false);
   const auto owner = Await(identity_result);
+  REQUIRE(base::Executor::Current() == nullptr);
   REQUIRE(owner != std::this_thread::get_id() && !executor.IsCurrentThread());
   REQUIRE(before.calls == 1 && before.moves == 1 && before.copies == 0);
   int owned_value = 0;
@@ -341,6 +370,7 @@ void LifecycleAndErrors() {
     } catch (const std::runtime_error& e) {
       REQUIRE(std::string_view(e.what()) == "post failure");
     }
+    REQUIRE(base::Executor::Current() == nullptr);
   }
   {
     base::Executor executor;
@@ -375,7 +405,63 @@ void ShutdownFinishesCurrentTurn() {
   executor.Start(true);
   REQUIRE((order == std::vector<int>{1, 2}));
 }
+void CurrentExecutorLookup() {
+  REQUIRE(base::Executor::Current() == nullptr);
+  base::Executor outer;
+  outer.Post([&] {
+    REQUIRE(base::Executor::Current() == &outer);
+    for (bool fail : {false, true}) {
+      base::Executor inner;
+      inner.Post([&] {
+        REQUIRE(base::Executor::Current() == &inner);
+        if (fail) throw std::runtime_error("nested failure");
+      });
+      inner.Stop();
+      try {
+        inner.Start(true);
+        REQUIRE(!fail);
+      } catch (const std::runtime_error& error) {
+        REQUIRE(fail && std::string_view(error.what()) == "nested failure");
+      }
+      REQUIRE(base::Executor::Current() == &outer);
+    }
+  });
+  outer.Stop();
+  outer.Start(true);
+  REQUIRE(base::Executor::Current() == nullptr);
+
+  base::Executor first, second;
+  first.Start(false);
+  second.Start(false);
+  REQUIRE(first.Invoke([] { return base::Executor::Current(); }) == &first);
+  REQUIRE(second.Invoke([] { return base::Executor::Current(); }) == &second);
+  REQUIRE(base::Executor::Current() == nullptr);
+  first.Stop();
+  second.Stop();
+  first.Join();
+  second.Join();
+
+  for (bool current_thread : {true, false}) {
+    base::Executor executor;
+    bool cleaned = false;
+    executor.Post([&] {
+      auto capture = std::shared_ptr<int>(new int(0), [&](int* value) {
+        REQUIRE(base::Executor::Current() == &executor);
+        cleaned = true;
+        delete value;
+      });
+      executor.event_loop().PostDelayedTask(
+          [capture = std::move(capture)] {}, base::TimeDelta::Infinite()).Detach();
+    });
+    executor.Stop();
+    executor.Start(current_thread);
+    executor.Join();
+    REQUIRE(cleaned && base::Executor::Current() == nullptr);
+  }
+}
+
 int main() {
+  CurrentExecutorLookup();
   CurrentThread();
   WorkerThread();
   DirectEventLoopOrder();

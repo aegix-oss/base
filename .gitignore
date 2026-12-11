@@ -22,6 +22,7 @@ server_log.txt
 # build
 build*/
 compile_commands.json
+/coroutine/corral/
 toolchains/
 
 # third_party

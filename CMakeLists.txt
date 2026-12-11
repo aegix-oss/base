@@ -13,6 +13,11 @@ option(BASE_BUILD_TESTS "Build base tests" OFF)
 option(BASE_BUILD_EXAMPLES "Build base examples" OFF)
 option(BASE_BUILD_BENCHMARKS "Build dependency migration microbenchmarks" OFF)
 option(BASE_USE_FMT "Use an installed fmt package instead of std::format" OFF)
+option(BASE_ENABLE_COROUTINES "Enable corral-backed coroutine APIs" ON)
+
+if(BASE_ENABLE_COROUTINES)
+  include(cmake/corral.cmake)
+endif()
 
 find_package(Threads REQUIRED)
 if(BASE_USE_FMT)
@@ -43,6 +48,13 @@ add_library(base STATIC
 )
 
 add_library(base::base ALIAS base)
+if(BASE_ENABLE_COROUTINES)
+  target_sources(base PRIVATE coroutine/spawn_scope.cc coroutine/timer_awaiter.cc)
+  target_link_libraries(base PUBLIC base::corral)
+  target_compile_definitions(base PUBLIC BASE_ENABLE_COROUTINES=1)
+else()
+  target_compile_definitions(base PUBLIC BASE_ENABLE_COROUTINES=0)
+endif()
 target_include_directories(base
   PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/.."

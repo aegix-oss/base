@@ -5,7 +5,16 @@
 #include "base/task_scheduler.h"
 
 namespace base {
-Timer::~Timer() { Cancel(); }
+
+Timer::~Timer() {
+#if BASE_ENABLE_COROUTINES
+  if (wait_context_) {
+    wait_context_->Close();
+    return;
+  }
+#endif
+  Cancel();
+}
 
 base::Status Timer::SetDeadline(Timestamp deadline) {
   if (!deadline.IsInitialized()) {
@@ -18,9 +27,20 @@ base::Status Timer::SetDeadline(Timestamp deadline) {
   // Existing timers can still be scheduled after StopAcceptingTasks to support
   // draining; only scheduler destruction makes this handle unusable.
   scheduler->SetDeadline(task_, deadline);
+#if BASE_ENABLE_COROUTINES
+  if (wait_context_) {
+    wait_context_->OnSet();
+  }
+#endif
   return base::OkStatus();
 }
 void Timer::Cancel() {
+#if BASE_ENABLE_COROUTINES
+  if (wait_context_) {
+    wait_context_->Cancel();
+    return;
+  }
+#endif
   if (auto* scheduler =
           task_->lifetime->scheduler.load(std::memory_order_acquire)) {
     scheduler->Cancel(*task_);
@@ -41,5 +61,14 @@ Timestamp Timer::deadline() const {
 
 Timer::Timer(std::shared_ptr<internal::ScheduledTask> task)
     : task_(std::move(task)) {}
+
+#if BASE_ENABLE_COROUTINES
+Timer::Timer(std::shared_ptr<coro::detail::TimerContext> context)
+    : task_(context->task()), wait_context_(std::move(context)) {}
+
+coro::TimerAwaiter Timer::async_wait() {
+  return coro::TimerAwaiter(wait_context_);
+}
+#endif
 
 }  // namespace base

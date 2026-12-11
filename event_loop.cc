@@ -62,6 +62,17 @@ Status EventLoop::ValidateTimer(bool empty) {
   return OkStatus();
 }
 
+#if BASE_ENABLE_COROUTINES
+StatusOr<std::unique_ptr<Timer>> EventLoop::CreateTimer() {
+  auto status = ValidateTimer(false);
+  if (!status.ok()) {
+    return status;
+  }
+  return std::unique_ptr<Timer>(
+      new Timer(coro::detail::TimerContext::Create(scheduler_)));
+}
+#endif
+
 Status EventLoop::ValidateExecution(bool empty) {
   scheduler_.CheckOwner();
   if (empty) {
