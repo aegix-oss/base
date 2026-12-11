@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.19)
 project(base LANGUAGES CXX)
 
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+set_property(GLOBAL PROPERTY PREDEFINED_TARGETS_FOLDER "cmake")
+
 if(NOT DEFINED CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD 20)
 elseif(CMAKE_CXX_STANDARD LESS 20)
@@ -47,22 +50,35 @@ add_library(base STATIC
   timer.cc
 )
 
+set_target_properties(base PROPERTIES
+  FOLDER "base"
+)
+
 add_library(base::base ALIAS base)
+
 if(BASE_ENABLE_COROUTINES)
-  target_sources(base PRIVATE coroutine/spawn_scope.cc coroutine/timer_awaiter.cc)
+  target_sources(base PRIVATE
+    coroutine/spawn_scope.cc
+    coroutine/this_coro.cc
+    coroutine/timer_awaiter.cc
+  )
   target_link_libraries(base PUBLIC base::corral)
   target_compile_definitions(base PUBLIC BASE_ENABLE_COROUTINES=1)
 else()
   target_compile_definitions(base PUBLIC BASE_ENABLE_COROUTINES=0)
 endif()
-target_include_directories(base
-  PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/.."
-)
 
 target_compile_features(base
   PUBLIC
     cxx_std_20
+)
+
+get_filename_component(BASE_INCLUDE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+
+target_include_directories(base 
+  PUBLIC
+    $<BUILD_INTERFACE:${BASE_INCLUDE_ROOT}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
 target_link_libraries(base

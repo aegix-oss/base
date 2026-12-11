@@ -20,6 +20,7 @@
 #if BASE_ENABLE_COROUTINES
 #include "base/coroutine/delayed_awaiter.h"
 #include "base/coroutine/spawn_scope.h"
+#include "base/coroutine/this_coro.h"
 #include "base/coroutine/yield.h"
 #endif
 
@@ -69,7 +70,7 @@ class Executor final {
       CheckAcceptingLocked();
       if (loop_) {
         CheckDispatch(loop_->PostExecutorTask(std::forward<Callback>(callback),
-                                           &run_callbacks_));
+                                              &run_callbacks_));
         return;
       }
     }

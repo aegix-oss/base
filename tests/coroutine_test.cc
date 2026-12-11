@@ -1,3 +1,4 @@
+#include "base/coroutine/this_coro.h"
 #include "base/executor.h"
 
 #include <corral/corral.h>
@@ -21,7 +22,11 @@ T Await(std::future<T>& future) {
 }
 template <class F>
 void LogicError(F&& f) {
-  try { f(); REQUIRE(false); } catch (const std::logic_error&) {}
+  try {
+    f();
+    REQUIRE(false);
+  } catch (const std::logic_error&) {
+  }
 }
 
 struct OnExit {
@@ -44,51 +49,62 @@ void Basics(bool current_thread) {
   std::vector<int> order;
   bool done = false;
   const auto caller = std::this_thread::get_id();
-  executor.Spawn([&, owned = std::make_unique<int>(7)](
-                     std::unique_ptr<int> argument) -> corral::Task<void> {
-    REQUIRE(executor.IsCurrent());
-    REQUIRE((std::this_thread::get_id() == caller) == current_thread);
-    REQUIRE(*owned == 7 && *argument == 8);
-    order.push_back(1);
-    executor.event_loop().PostTask([&] { order.push_back(2); }).Detach();
-    co_await executor.Yield();
-    order.push_back(3);
-    REQUIRE(*owned == 7);  // Coroutine-lambda captures stay alive across awaits.
-    auto value = co_await Child(executor);
-    REQUIRE(*value == 42);
-    auto& loop = executor.event_loop();
-    auto deadline = loop.clock().Now() + TimeDelta::FromMilliseconds(2);
-    co_await executor.WaitUntil(deadline);
-    REQUIRE(loop.clock().Now() >= deadline);
-    auto wait = executor.WaitFor(TimeDelta::FromMilliseconds(2));
-    co_await executor.WaitFor(TimeDelta::FromMilliseconds(2));
-    const auto started = loop.clock().Now();
-    co_await std::move(wait);
-    REQUIRE(loop.clock().Now() - started >= TimeDelta::FromMilliseconds(2));
-    co_await executor.WaitFor(TimeDelta::Zero());
-    co_await executor.WaitFor(TimeDelta::FromMilliseconds(-1));
-    co_await executor.WaitUntil(loop.clock().Now());
-    bool bad_deadline = false;
-    try { co_await executor.WaitUntil(base::Timestamp::Zero()); }
-    catch (const std::runtime_error&) { bad_deadline = true; }
-    REQUIRE(bad_deadline);
-    bad_deadline = false;
-    try { co_await executor.WaitUntil(base::Timestamp::FromMicroseconds(-1)); }
-    catch (const std::runtime_error&) { bad_deadline = true; }
-    REQUIRE(bad_deadline);
-    done = true;
-  }, std::make_unique<int>(8));
+  executor.Spawn(
+      [&, owned = std::make_unique<int>(7)](
+          std::unique_ptr<int> argument) -> corral::Task<void> {
+        REQUIRE(executor.IsCurrent());
+        REQUIRE((std::this_thread::get_id() == caller) == current_thread);
+        REQUIRE(*owned == 7 && *argument == 8);
+        order.push_back(1);
+        executor.event_loop().PostTask([&] { order.push_back(2); }).Detach();
+        co_await executor.Yield();
+        order.push_back(3);
+        REQUIRE(*owned ==
+                7);  // Coroutine-lambda captures stay alive across awaits.
+        auto value = co_await Child(executor);
+        REQUIRE(*value == 42);
+        auto& loop = executor.event_loop();
+        auto deadline = loop.clock().Now() + TimeDelta::FromMilliseconds(2);
+        co_await executor.WaitUntil(deadline);
+        REQUIRE(loop.clock().Now() >= deadline);
+        auto wait = executor.WaitFor(TimeDelta::FromMilliseconds(2));
+        co_await executor.WaitFor(TimeDelta::FromMilliseconds(2));
+        const auto started = loop.clock().Now();
+        co_await std::move(wait);
+        REQUIRE(loop.clock().Now() - started >= TimeDelta::FromMilliseconds(2));
+        co_await executor.WaitFor(TimeDelta::Zero());
+        co_await executor.WaitFor(TimeDelta::FromMilliseconds(-1));
+        co_await executor.WaitUntil(loop.clock().Now());
+        bool bad_deadline = false;
+        try {
+          co_await executor.WaitUntil(base::Timestamp::Zero());
+        } catch (const std::runtime_error&) {
+          bad_deadline = true;
+        }
+        REQUIRE(bad_deadline);
+        bad_deadline = false;
+        try {
+          co_await executor.WaitUntil(base::Timestamp::FromMicroseconds(-1));
+        } catch (const std::runtime_error&) {
+          bad_deadline = true;
+        }
+        REQUIRE(bad_deadline);
+        done = true;
+      },
+      std::make_unique<int>(8));
   // Accepted roots must start and finish even if Stop precedes Start.
   executor.Stop();
   executor.Start(current_thread);
   executor.Join();
   REQUIRE(done);
   REQUIRE((order == std::vector<int>{1, 2, 3}));
-  LogicError([&] { executor.Spawn([]() -> corral::Task<void> { co_return; }); });
+  LogicError(
+      [&] { executor.Spawn([]() -> corral::Task<void> { co_return; }); });
 }
 
-corral::Task<void> LongWait(base::Executor& executor, bool& destroyed,
-                           bool& continued) {
+corral::Task<void> LongWait(base::Executor& executor,
+                            bool& destroyed,
+                            bool& continued) {
   OnExit guard{executor, destroyed};
   co_await executor.WaitUntil(base::Timestamp::Infinite());
   continued = true;
@@ -111,7 +127,9 @@ void Combiners() {
     REQUIRE(bool(std::get<0>(simultaneous)) != bool(std::get<1>(simultaneous)));
     // Delay the next turn so both positive-delay tasks are extracted into the
     // same timer-ready batch; cancelling the loser must invalidate its entry.
-    executor.event_loop().PostTask([] { std::this_thread::sleep_for(5ms); }).Detach();
+    executor.event_loop()
+        .PostTask([] { std::this_thread::sleep_for(5ms); })
+        .Detach();
     auto timers = co_await corral::anyOf(
         executor.WaitFor(TimeDelta::FromMilliseconds(1)),
         executor.WaitFor(TimeDelta::FromMilliseconds(1)));
@@ -203,11 +221,17 @@ void AsyncShutdown() {
     continued = true;
   });
   Await(ready);
-  executor.Post([&] { blocked.set_value(); gate.wait(); });
+  executor.Post([&] {
+    blocked.set_value();
+    gate.wait();
+  });
   Await(blocking);
   // Definitely belongs to a later EventLoop turn than the blocked callback.
   executor.Post([&] { victim = true; });
-  executor.Spawn([&]() -> corral::Task<void> { victim = true; co_return; });
+  executor.Spawn([&]() -> corral::Task<void> {
+    victim = true;
+    co_return;
+  });
   executor.Shutdown();
   release.set_value();
   executor.Join();
@@ -268,7 +292,9 @@ void ConcurrentSpawnAndStop() {
             ++completed;
           });
           ++accepted;
-        } catch (const std::logic_error&) { break; }
+        } catch (const std::logic_error&) {
+          break;
+        }
       }
     });
   }
@@ -278,24 +304,28 @@ void ConcurrentSpawnAndStop() {
   }
   REQUIRE(accepted.load() >= 100);
   executor.Stop();
-  for (auto& producer : producers) producer.join();
+  for (auto& producer : producers) {
+    producer.join();
+  }
   executor.Join();
   REQUIRE(completed == accepted.load());
 }
 
 corral::Task<base::Executor*> CurrentChild() {
-  auto* executor = base::Executor::Current();
-  REQUIRE(executor && executor->IsCurrent());
-  co_await executor->Yield();
-  co_await executor->WaitFor(TimeDelta::FromMilliseconds(1));
-  REQUIRE(base::Executor::Current() == executor);
-  co_return executor;
+  auto& executor = co_await base::this_coro::executor;
+  REQUIRE(executor.IsCurrent());
+  REQUIRE(base::Executor::Current() == &executor);
+  co_await executor.Yield();
+  co_await executor.WaitFor(TimeDelta::FromMilliseconds(1));
+  auto& resumed = co_await base::this_coro::executor;
+  REQUIRE(&resumed == &executor);
+  co_return &executor;
 }
 
 corral::Task<void> CurrentWork() {
-  auto* executor = base::Executor::Current();
-  REQUIRE(executor && executor->IsCurrent());
-  REQUIRE(co_await CurrentChild() == executor);
+  auto& executor = co_await base::this_coro::executor;
+  REQUIRE(executor.IsCurrent());
+  REQUIRE(co_await CurrentChild() == &executor);
   CORRAL_WITH_NURSERY(nursery) {
     nursery.start([]() -> corral::Task<void> {
       auto* expected = base::Executor::Current();
@@ -303,11 +333,12 @@ corral::Task<void> CurrentWork() {
     });
     co_return corral::join;
   };
-  REQUIRE(base::Executor::Current() == executor);
+  REQUIRE(base::Executor::Current() == &executor);
 }
 
 void CurrentWithoutArguments() {
   REQUIRE(base::Executor::Current() == nullptr);
+  LogicError([] { base::this_coro::executor.await_resume(); });
   for (bool current_thread : {true, false}) {
     base::Executor executor;
     executor.Spawn(CurrentWork);
@@ -316,6 +347,22 @@ void CurrentWithoutArguments() {
     executor.Join();
     REQUIRE(base::Executor::Current() == nullptr);
   }
+
+  base::Executor first, second;
+  first.Start(false);
+  second.Start(false);
+  for (auto* expected : {&first, &second}) {
+    expected->Spawn([expected]() -> corral::Task<void> {
+      auto& executor = co_await base::this_coro::executor;
+      REQUIRE(&executor == expected);
+      REQUIRE(co_await CurrentChild() == expected);
+    });
+  }
+  first.Stop();
+  second.Stop();
+  first.Join();
+  second.Join();
+  LogicError([] { base::this_coro::executor.await_resume(); });
 }
 
 int main() {

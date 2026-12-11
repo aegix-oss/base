@@ -29,17 +29,25 @@ use it without passing an Executor reference through every function:
 
 ```cpp
 corral::Task<void> Work() {
-  auto* executor = base::Executor::Current();
-  co_await executor->WaitFor(base::TimeDelta::FromMilliseconds(100));
-  co_await executor->Yield();
+  auto& executor = co_await base::this_coro::executor;
+  co_await executor.WaitFor(base::TimeDelta::FromMilliseconds(100));
+  co_await executor.Yield();
 }
 // Submit Work with executor.Spawn(Work).
 ```
+
+With coroutine support enabled, `base::this_coro::executor` (declared in
+`base/coroutine/this_coro.h`, also included by `base/executor.h`) queries
+`Executor::Current()` and returns an `Executor&` without scheduling work.
+It throws `std::logic_error` if no Executor is driving the calling thread.
+`Executor::IsCurrent()` checks whether that Executor owns the calling thread.
 
 The pointer is borrowed and thread-local. It remains available during shutdown
 cleanup. A nested current-thread Executor temporarily replaces it and restores
 the outer value on exit, including exception paths. It does not propagate to
 unrelated threads and does not extend the Executor's lifetime.
+The reference returned by `co_await base::this_coro::executor` has the same
+lifetime and thread restrictions.
 
 * `Spawn(function, args...)` posts a root into the Executor's nursery. Like
   `Post`, it supports submission before `Start`, move-only state and concurrent

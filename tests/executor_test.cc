@@ -417,7 +417,9 @@ void CurrentExecutorLookup() {
         REQUIRE(inner.IsCurrent() && outer.IsCurrent());
         REQUIRE(inner.event_loop().IsOnLoopThread());
         REQUIRE(outer.event_loop().IsOnLoopThread());
-        if (fail) throw std::runtime_error("nested failure");
+        if (fail) {
+          throw std::runtime_error("nested failure");
+        }
       });
       inner.Stop();
       try {
@@ -457,8 +459,10 @@ void CurrentExecutorLookup() {
         cleaned = true;
         delete value;
       });
-      executor.event_loop().PostDelayedTask(
-          [capture = std::move(capture)] {}, base::TimeDelta::Infinite()).Detach();
+      executor.event_loop()
+          .PostDelayedTask([capture = std::move(capture)] {},
+                           base::TimeDelta::Infinite())
+          .Detach();
     });
     executor.Stop();
     executor.Start(current_thread);

@@ -1,4 +1,5 @@
 foreach(name IN ITEMS hash_map callback timer)
   add_executable(base_${name}_benchmark ${name}_benchmark.cc)
+  set_target_properties(base_${name}_benchmark PROPERTIES FOLDER "base/benchmarks")
   target_link_libraries(base_${name}_benchmark PRIVATE base::base)
 endforeach()
