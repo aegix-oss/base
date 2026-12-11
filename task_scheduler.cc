@@ -38,7 +38,8 @@ void* TaskAllocationCache::Allocate(size_t size, size_t alignment) {
   return block;
 }
 
-void TaskAllocationCache::Deallocate(void* block, size_t size,
+void TaskAllocationCache::Deallocate(void* block,
+                                     size_t size,
                                      size_t alignment) {
   if (std::this_thread::get_id() == owner_ && caching_) {
     constexpr size_t max_cached_bytes = 1024 * 1024;
@@ -72,7 +73,9 @@ void TaskAllocationCache::Release() {
   }
 }
 
-SchedulerLifetime::~SchedulerLifetime() { delayed_allocations->Release(); }
+SchedulerLifetime::~SchedulerLifetime() {
+  delayed_allocations->Release();
+}
 
 TaskScheduler::TaskScheduler(const Clock& clock)
     : clock_(clock), lifetime_(std::make_shared<SchedulerLifetime>()) {
@@ -224,7 +227,8 @@ void TaskScheduler::RunTasksAfterWait() {
   RunTasks();
 }
 
-void TaskScheduler::TakeReady(Timestamp now, uint64_t cutoff,
+void TaskScheduler::TakeReady(Timestamp now,
+                              uint64_t cutoff,
                               std::vector<ReadyTask>& ready) {
   CheckOwner();
   ready.clear();
@@ -336,12 +340,16 @@ void TaskScheduler::Stop() {
   owner_tasks_.clear();
 }
 
-void TaskScheduler::CheckOwner() const { BASE_CHECK(IsOwner()); }
+void TaskScheduler::CheckOwner() const {
+  BASE_CHECK(IsOwner());
+}
 
-std::shared_ptr<ScheduledTask> TaskScheduler::Submit(
-    std::shared_ptr<ScheduledTask> task, base::TimeDelta delay, bool owner) {
+bool TaskScheduler::Submit(std::shared_ptr<ScheduledTask>& task,
+                           base::TimeDelta delay,
+                           bool owner,
+                           bool detached) {
   if (!accepting()) {
-    return nullptr;
+    return false;
   }
   const bool immediate = delay <= base::TimeDelta::Zero();
   // Ordinary tasks need ordering but no timestamp; avoid a clock read on their
@@ -353,16 +361,16 @@ std::shared_ptr<ScheduledTask> TaskScheduler::Submit(
     task->sequence = NextSequence();
     task->pending.store(true, std::memory_order_release);
     if (immediate) {
-      owner_tasks_.push_back(task);
+      owner_tasks_.push_back(detached ? std::move(task) : task);
     } else {
-      Insert(task);
+      Insert(detached ? std::move(task) : task);
     }
   } else {
     std::lock_guard<std::mutex> lock(submissions_mutex_);
     // Stop can race with allocation. Recheck acceptance at the publication
     // boundary so a producer cannot enqueue behind Stop's cancellation sweep.
     if (!accepting()) {
-      return nullptr;
+      return false;
     }
     task->lifetime = lifetime_;
     // Publish the ingress hint before the ordering key, not after the vector
@@ -374,9 +382,9 @@ std::shared_ptr<ScheduledTask> TaskScheduler::Submit(
     task->sequence = NextSequence();
     task->pending.store(true, std::memory_order_release);
     auto& submissions = immediate ? submitted_tasks_ : submitted_delayed_tasks_;
-    submissions.push_back(task);
+    submissions.push_back(detached ? std::move(task) : task);
   }
-  return task;
+  return true;
 }
 
 uint64_t TaskScheduler::NextSequence() {

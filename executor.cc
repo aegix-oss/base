@@ -6,24 +6,19 @@
 
 namespace base {
 namespace {
-thread_local Executor* current_executor = nullptr;
-
 class CurrentExecutorGuard {
  public:
-  explicit CurrentExecutorGuard(Executor* executor) noexcept
-      : previous_(std::exchange(current_executor, executor)) {}
-  ~CurrentExecutorGuard() { current_executor = previous_; }
+  CurrentExecutorGuard(Executor*& current, Executor* executor) noexcept
+      : current_(current), previous_(std::exchange(current, executor)) {}
+  ~CurrentExecutorGuard() { current_ = previous_; }
   CurrentExecutorGuard(const CurrentExecutorGuard&) = delete;
   CurrentExecutorGuard& operator=(const CurrentExecutorGuard&) = delete;
 
  private:
+  Executor*& current_;
   Executor* previous_;
 };
 }  // namespace
-
-Executor* Executor::Current() noexcept {
-  return current_executor;
-}
 
 Executor::Executor(std::string thread_name)
     : thread_name_(std::move(thread_name)) {
@@ -47,22 +42,21 @@ Executor::~Executor() {
        static_cast<const void*>(this));
 }
 
-void Executor::DetachTask(ScopedTask task) {
-  if (!task.IsValid()) {
+void Executor::CheckDispatch(bool accepted) {
+  if (!accepted) {
     throw std::logic_error("Executor EventLoop rejected dispatch");
   }
-  task.Detach();
 }
 
 void Executor::CheckAcceptingLocked() const {
-  if (stop_requested_ || shutdown_requested_ || finished_) {
+  if (drain_requested_ || shutdown_requested_ || finished_) {
     throw std::logic_error("Executor is not accepting work");
   }
 }
 
 void Executor::PostPendingLocked(std::packaged_task<void()>& pending) {
   auto result = pending.get_future();
-  DetachTask(loop_->PostExecutorTask(
+  CheckDispatch(loop_->PostExecutorTask(
       [task = std::move(pending), result = std::move(result)]() mutable {
         task();
         result.get();  // Preserve Post's exception propagation to the driver.
@@ -102,7 +96,7 @@ void Executor::Start(bool current_thread) {
 }
 
 std::exception_ptr Executor::Run() {
-  CurrentExecutorGuard current(this);
+  CurrentExecutorGuard current(current_, this);
   {
     std::lock_guard lock(mutex_);
     owner_ = std::this_thread::get_id();
@@ -152,7 +146,7 @@ std::exception_ptr Executor::Run() {
         break;
       }
 #endif
-      {
+      if (stop_requested_.load(std::memory_order_acquire)) {
         std::lock_guard lock(mutex_);
         if (shutdown_requested_) {
           break;
@@ -163,7 +157,7 @@ std::exception_ptr Executor::Run() {
 #endif
         )
           break;
-        if (stop_requested_ && !stop_fence_scheduled_) {
+        if (drain_requested_ && !stop_fence_scheduled_) {
           // All Executor submissions precede this fence: Stop closes admission
           // under the same mutex used to submit directly to EventLoop.
           auto fence =
@@ -194,7 +188,8 @@ std::exception_ptr Executor::Run() {
   // hold mutex_ while calling corral: cancellation may finish synchronously.
   {
     std::lock_guard lock(mutex_);
-    stop_requested_ = true;
+    drain_requested_ = true;
+    stop_requested_.store(true, std::memory_order_release);
   }
   run_callbacks_ = false;
 #if BASE_ENABLE_COROUTINES
@@ -223,7 +218,7 @@ std::exception_ptr Executor::Run() {
   std::vector<std::packaged_task<void()>> cancelled;
   {
     std::lock_guard lock(mutex_);
-    stop_requested_ = true;
+    drain_requested_ = true;
     before_start_.swap(cancelled);
   }
   // User captures and native resources are released on the loop thread, with
@@ -256,10 +251,11 @@ std::exception_ptr Executor::Run() {
 void Executor::Stop() {
   {
     std::lock_guard lock(mutex_);
-    if (stop_requested_ || shutdown_requested_ || finished_) {
+    if (drain_requested_ || shutdown_requested_ || finished_) {
       return;
     }
-    stop_requested_ = true;
+    drain_requested_ = true;
+    stop_requested_.store(true, std::memory_order_release);
     if (loop_) {
       loop_->WakeUp();
     }
@@ -276,6 +272,7 @@ void Executor::Shutdown() {
       return;
     }
     shutdown_requested_ = true;
+    stop_requested_.store(true, std::memory_order_release);
     if (!started_) {
       before_start_.swap(cancelled);
     }
@@ -313,6 +310,11 @@ void Executor::Join() {
 }
 
 EventLoop& Executor::event_loop() {
+  // CurrentExecutorGuard proves this is the owner. Only Run writes loop_,
+  // so this thread can read it directly; foreign/nested access uses the lock.
+  if (Current() == this && loop_) {
+    return *loop_;
+  }
   std::lock_guard lock(mutex_);
   if (!loop_ || owner_ != std::this_thread::get_id()) {
     throw std::logic_error(
@@ -321,7 +323,14 @@ EventLoop& Executor::event_loop() {
   return *loop_;
 }
 
-bool Executor::IsCurrentThread() const {
+bool Executor::IsCurrent() const {
+  auto* current = Current();
+  if (!current) {
+    return false;
+  }
+  if (current == this) {
+    return loop_ != nullptr;
+  }
   std::lock_guard lock(mutex_);
   return loop_ && owner_ == std::this_thread::get_id();
 }

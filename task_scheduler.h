@@ -219,33 +219,31 @@ class TaskScheduler {
   // retains the concrete deleter when converted to ScheduledTask ownership;
   // ScheduledTask therefore needs no virtual destructor for this path.
   template <class Callback>
-    requires(std::is_constructible_v<std::decay_t<Callback>, Callback &&> &&
-             std::is_invocable_r_v<void, std::decay_t<Callback> &&>)
+    requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
+             std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
   std::shared_ptr<ScheduledTask> Post(Callback&& callback,
                                       base::TimeDelta delay,
                                       const bool* run_allowed = nullptr) {
-    if (IsEmptyCallback(callback)) {
-      return nullptr;
-    }
-    if (!accepting()) {
-      // Preserve the by-value API's consumption of an rvalue on rejection.
-      DiscardCallback(std::forward<Callback>(callback));
-      return nullptr;
-    }
     const bool owner = IsOwner();
-    using Node = CallableTask<std::decay_t<Callback>>;
     auto task =
-        (delay > base::TimeDelta::Zero() || owner)
-            ? std::allocate_shared<Node>(
-                  DelayedTaskAllocator<Node>(lifetime_->delayed_allocations),
-                  std::forward<Callback>(callback))
-            : std::make_shared<Node>(std::forward<Callback>(callback));
-    task->run_allowed = run_allowed;
-    return Submit(std::move(task), delay, owner);
+        MakeTask(std::forward<Callback>(callback), delay, owner, run_allowed);
+    if (!task || !Submit(task, delay, owner, false)) {
+      return nullptr;
+    }
+    return task;
+  }
+  // Executor does not expose a cancellation handle. Transfer the sole node
+  // reference into its queue instead of creating and discarding a second one.
+  template <class Callback>
+  bool PostDetached(Callback&& callback, const bool* run_allowed) {
+    const bool owner = IsOwner();
+    auto task = MakeTask(std::forward<Callback>(callback), TimeDelta::Zero(),
+                         owner, run_allowed);
+    return task && Submit(task, TimeDelta::Zero(), owner, true);
   }
   // Owner-only reusable node creation; initially absent from the deadline heap.
   template <class Callback>
-    requires(std::is_constructible_v<std::decay_t<Callback>, Callback &&> &&
+    requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
              std::is_invocable_r_v<void, std::decay_t<Callback>&>)
   std::shared_ptr<ScheduledTask> MakeTimer(Callback&& callback) {
     CheckOwner();
@@ -302,10 +300,34 @@ class TaskScheduler {
   void CheckOwner() const;
 
  private:
+  template <class Callback>
+  std::shared_ptr<ScheduledTask> MakeTask(Callback&& callback,
+                                          TimeDelta delay,
+                                          bool owner,
+                                          const bool* run_allowed) {
+    if (IsEmptyCallback(callback)) {
+      return nullptr;
+    }
+    if (!accepting()) {
+      DiscardCallback(std::forward<Callback>(callback));
+      return nullptr;
+    }
+    using Node = CallableTask<std::decay_t<Callback>>;
+    auto task =
+        (delay > TimeDelta::Zero() || owner)
+            ? std::allocate_shared<Node>(
+                  DelayedTaskAllocator<Node>(lifetime_->delayed_allocations),
+                  std::forward<Callback>(callback))
+            : std::make_shared<Node>(std::forward<Callback>(callback));
+    task->run_allowed = run_allowed;
+    return task;
+  }
   // Publish a fully constructed callback node. Assign lifetime, deadline and
   // sequence here so every concrete callback type shares the same policy.
-  std::shared_ptr<ScheduledTask> Submit(std::shared_ptr<ScheduledTask> task,
-                                        base::TimeDelta delay, bool owner);
+  bool Submit(std::shared_ptr<ScheduledTask>& task,
+              base::TimeDelta delay,
+              bool owner,
+              bool detached);
   // A common ordering source for owner posts, producer posts and timer rearms.
   // The counter gives unique order; queue locks provide producer publication.
   uint64_t NextSequence();

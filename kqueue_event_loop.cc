@@ -75,7 +75,8 @@ base::Status KqueueEventLoop::Unregister(int fd, int16_t filter) {
 void KqueueEventLoop::WakeUp() {
   // One pending EVFILT_USER notification is enough to make the owner inspect
   // all published tasks. Do not issue a kevent change for every producer post.
-  if (wake_pending_.exchange(true, std::memory_order_acq_rel)) {
+  if (wake_pending_.load(std::memory_order_acquire) ||
+      wake_pending_.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
   struct kevent change;

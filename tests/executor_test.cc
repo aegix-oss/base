@@ -113,7 +113,7 @@ void CurrentThread() {
   executor.Post(PostCallback(count));
   REQUIRE(count.moves == 1 && count.copies == 0 && count.calls == 0);
   executor.Post([&] {
-    REQUIRE(std::this_thread::get_id() == caller && executor.IsCurrentThread());
+    REQUIRE(std::this_thread::get_id() == caller && executor.IsCurrent());
     REQUIRE(base::Executor::Current() == &executor);
     REQUIRE(executor.event_loop().IsOnLoopThread());
     CheckName();
@@ -131,7 +131,7 @@ void CurrentThread() {
   executor.Start(true);
   REQUIRE(base::Executor::Current() == nullptr);
   REQUIRE(ran && native_ran && count.calls == 2 && owned_value == 7);
-  REQUIRE(!executor.IsCurrentThread());
+  REQUIRE(!executor.IsCurrent());
   executor.Join();
   LogicError([&] { executor.Start(false); });
   LogicError([&] { executor.Post([] {}); });
@@ -157,7 +157,7 @@ void WorkerThread() {
   executor.Start(false);
   const auto owner = Await(identity_result);
   REQUIRE(base::Executor::Current() == nullptr);
-  REQUIRE(owner != std::this_thread::get_id() && !executor.IsCurrentThread());
+  REQUIRE(owner != std::this_thread::get_id() && !executor.IsCurrent());
   REQUIRE(before.calls == 1 && before.moves == 1 && before.copies == 0);
   int owned_value = 0;
   executor.Post(
@@ -414,6 +414,9 @@ void CurrentExecutorLookup() {
       base::Executor inner;
       inner.Post([&] {
         REQUIRE(base::Executor::Current() == &inner);
+        REQUIRE(inner.IsCurrent() && outer.IsCurrent());
+        REQUIRE(inner.event_loop().IsOnLoopThread());
+        REQUIRE(outer.event_loop().IsOnLoopThread());
         if (fail) throw std::runtime_error("nested failure");
       });
       inner.Stop();
@@ -435,6 +438,10 @@ void CurrentExecutorLookup() {
   second.Start(false);
   REQUIRE(first.Invoke([] { return base::Executor::Current(); }) == &first);
   REQUIRE(second.Invoke([] { return base::Executor::Current(); }) == &second);
+  first.Invoke([&] {
+    REQUIRE(first.IsCurrent() && !second.IsCurrent());
+    LogicError([&] { (void)second.event_loop(); });
+  });
   REQUIRE(base::Executor::Current() == nullptr);
   first.Stop();
   second.Stop();
@@ -460,7 +467,26 @@ void CurrentExecutorLookup() {
   }
 }
 
+void IdleControlRequests() {
+  for (bool shutdown : {false, true}) {
+    for (int i = 0; i != 8; ++i) {
+      base::Executor executor;
+      executor.Start(false);
+      // Exercise both a request racing the first turn and an idle loop wake.
+      executor.Invoke([] {});
+      if (shutdown) {
+        executor.Shutdown();
+      } else {
+        executor.Stop();
+      }
+      executor.Join();
+      REQUIRE(!executor.IsCurrent());
+    }
+  }
+}
+
 int main() {
+  IdleControlRequests();
   CurrentExecutorLookup();
   CurrentThread();
   WorkerThread();

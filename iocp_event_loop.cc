@@ -192,7 +192,8 @@ base::Status IocpEventLoop::Submit(NativeCompletion& completion,
 }
 
 void IocpEventLoop::WakeUp() {
-  if (wake_pending_.exchange(true, std::memory_order_acq_rel)) {
+  if (wake_pending_.load(std::memory_order_acquire) ||
+      wake_pending_.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
   if (!PostQueuedCompletionStatus(port_, 0, 0, &wake_.completion.overlapped)) {

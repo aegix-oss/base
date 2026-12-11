@@ -46,7 +46,8 @@ const char* WfmoEventLoop::wait_mechanism() const {
 }
 
 void WfmoEventLoop::WakeUp() {
-  if (wake_pending_.exchange(true, std::memory_order_acq_rel)) {
+  if (wake_pending_.load(std::memory_order_acquire) ||
+      wake_pending_.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
   if (!SetEvent(wake_)) {
@@ -137,7 +138,8 @@ base::Status WfmoEventLoop::Wait(Timestamp deadline) {
       wait_count_, handles_.data(), FALSE, timeout, FALSE));
 }
 
-base::Status WfmoEventLoop::AddSocketWatch(SocketFd fd, uint64_t id,
+base::Status WfmoEventLoop::AddSocketWatch(SocketFd fd,
+                                           uint64_t id,
                                            SocketEventMask events) {
   if (socket_watches_.size() >= kMaxSockets) {
     BASE_LOG_EVERY_N_SEC(

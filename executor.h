@@ -48,7 +48,7 @@ class Executor final {
   // an Executor run. Available to callbacks, coroutines and shutdown cleanup,
   // including builds without coroutine support. Nested Start(true) temporarily
   // replaces the current Executor and restores it on exit, including errors.
-  static Executor* Current() noexcept;
+  static Executor* Current() noexcept { return current_; }
 
   // Asynchronous ordinary work. Before startup, saves work in a temporary
   // queue; once running, submits directly to EventLoop. Never runs inline.
@@ -68,7 +68,7 @@ class Executor final {
       std::lock_guard lock(mutex_);
       CheckAcceptingLocked();
       if (loop_) {
-        DetachTask(loop_->PostExecutorTask(std::forward<Callback>(callback),
+        CheckDispatch(loop_->PostExecutorTask(std::forward<Callback>(callback),
                                            &run_callbacks_));
         return;
       }
@@ -112,7 +112,7 @@ class Executor final {
       std::apply(
           [&](auto&&... values) {
             spawn_scope_->Spawn(std::move(function),
-                                    std::forward<decltype(values)>(values)...);
+                                std::forward<decltype(values)>(values)...);
           },
           std::move(arguments));
     });
@@ -162,7 +162,7 @@ class Executor final {
         return std::invoke(local);
       }
     };
-    if (IsCurrentThread()) {
+    if (IsCurrent()) {
       return call();
     }
     std::packaged_task<R()> task(std::move(call));
@@ -173,7 +173,7 @@ class Executor final {
       if (!running_.load(std::memory_order_acquire)) {
         throw std::logic_error("Executor Invoke requires a running EventLoop");
       }
-      DetachTask(loop_->PostExecutorTask(std::move(task), &run_callbacks_));
+      CheckDispatch(loop_->PostExecutorTask(std::move(task), &run_callbacks_));
     }
     return result.get();
   }
@@ -211,7 +211,7 @@ class Executor final {
   // retain the reference beyond the run. Direct EventLoop submissions retain
   // EventLoop's own contracts; they do not reopen Executor admission.
   EventLoop& event_loop();
-  bool IsCurrentThread() const;
+  bool IsCurrent() const;
   const std::string& thread_name() const noexcept { return thread_name_; }
 
  private:
@@ -223,11 +223,12 @@ class Executor final {
   }
 
   void CheckAcceptingLocked() const;
-  static void DetachTask(ScopedTask task);
+  static void CheckDispatch(bool accepted);
   void PostPendingLocked(std::packaged_task<void()>& pending);
   std::exception_ptr Run();
 
  private:
+  inline static thread_local Executor* current_ = nullptr;
   const std::string thread_name_;
   std::thread worker_;
   mutable std::mutex mutex_;
@@ -240,9 +241,13 @@ class Executor final {
   bool started_ = false;
   bool ready_ = false;
   bool finished_ = false;
-  bool stop_requested_ = false;
+  bool drain_requested_ = false;
   std::atomic<bool> running_{false};
   bool shutdown_requested_ = false;
+  // Monotonic hint: until Stop/Shutdown publishes a request, Run need not
+  // acquire mutex_ to inspect the protected lifecycle flags on every turn.
+  // Once true, all control processing still uses mutex_.
+  std::atomic<bool> stop_requested_{false};
   bool stop_fence_scheduled_ = false;
   bool stop_fence_reached_ = false;  // Owner thread only.
   bool run_callbacks_ = true;  // Owner only; outlives all scheduled callbacks.

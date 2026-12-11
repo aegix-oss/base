@@ -28,7 +28,7 @@ struct OnExit {
   base::Executor& executor;
   bool& destroyed;
   ~OnExit() {
-    REQUIRE(executor.IsCurrentThread());
+    REQUIRE(executor.IsCurrent());
     REQUIRE(base::Executor::Current() == &executor);
     destroyed = true;
   }
@@ -46,7 +46,7 @@ void Basics(bool current_thread) {
   const auto caller = std::this_thread::get_id();
   executor.Spawn([&, owned = std::make_unique<int>(7)](
                      std::unique_ptr<int> argument) -> corral::Task<void> {
-    REQUIRE(executor.IsCurrentThread());
+    REQUIRE(executor.IsCurrent());
     REQUIRE((std::this_thread::get_id() == caller) == current_thread);
     REQUIRE(*owned == 7 && *argument == 8);
     order.push_back(1);
@@ -285,7 +285,7 @@ void ConcurrentSpawnAndStop() {
 
 corral::Task<base::Executor*> CurrentChild() {
   auto* executor = base::Executor::Current();
-  REQUIRE(executor && executor->IsCurrentThread());
+  REQUIRE(executor && executor->IsCurrent());
   co_await executor->Yield();
   co_await executor->WaitFor(TimeDelta::FromMilliseconds(1));
   REQUIRE(base::Executor::Current() == executor);
@@ -294,7 +294,7 @@ corral::Task<base::Executor*> CurrentChild() {
 
 corral::Task<void> CurrentWork() {
   auto* executor = base::Executor::Current();
-  REQUIRE(executor && executor->IsCurrentThread());
+  REQUIRE(executor && executor->IsCurrent());
   REQUIRE(co_await CurrentChild() == executor);
   CORRAL_WITH_NURSERY(nursery) {
     nursery.start([]() -> corral::Task<void> {

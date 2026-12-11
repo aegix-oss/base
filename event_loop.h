@@ -243,9 +243,15 @@ class EventLoop {
   // Executor can discard its ordinary submissions while the same EventLoop
   // continues to service coroutine cancellation/I/O completion callbacks.
   template <class Callback>
-  ScopedTask PostExecutorTask(Callback&& callback, const bool* run_allowed) {
-    return FinishPost(scheduler_.Post(std::forward<Callback>(callback),
-                                      TimeDelta::Zero(), run_allowed));
+  bool PostExecutorTask(Callback&& callback, const bool* run_allowed) {
+    if (!scheduler_.PostDetached(std::forward<Callback>(callback),
+                                 run_allowed)) {
+      return false;
+    }
+    if (!IsOnLoopThread()) {
+      WakeUp();
+    }
+    return true;
   }
   ScopedTask RejectEmptyTask();
   Status ValidateTimer(bool empty);
