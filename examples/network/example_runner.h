@@ -31,7 +31,7 @@ int RunLocal(bool coroutine) {
   int completed = 0;
 #if BASE_ENABLE_COROUTINES
   if (coroutine) {
-    executor.Spawn([&]() -> coro::Task<void> {
+    executor.Run([&]() -> coro::Task<void> {
       coro::Event ready;
       SocketAddress address;
       co_await coro::allOf(server.Run(Loopback(0),
@@ -49,7 +49,7 @@ int RunLocal(bool coroutine) {
 #endif
   {
     BASE_CHECK(!coroutine);
-    executor.Post([&] {
+    executor.Run([&] {
       auto done = [&](Status status) {
         BASE_CHECK(status.ok());
         if (++completed == 2) {
@@ -60,7 +60,6 @@ int RunLocal(bool coroutine) {
       client.Start(server.address(), done);
     });
   }
-  executor.Start(true);
   return 0;
 }
 
@@ -94,7 +93,7 @@ int RunEndpoint(int argc, char** argv) {
   int exit_code = 0;
 #if BASE_ENABLE_COROUTINES
   if (coroutine) {
-    executor.Spawn([&]() -> coro::Task<void> {
+    executor.Run([&]() -> coro::Task<void> {
       if constexpr (Server) {
         co_await endpoint.Run(address, [](SocketAddress local) {
           std::cout << "LISTEN " << local.port() << std::endl;
@@ -107,7 +106,7 @@ int RunEndpoint(int argc, char** argv) {
   } else
 #endif
   {
-    executor.Post([&] {
+    executor.Run([&] {
       endpoint.Start(address, [&](Status status) {
         if (!status.ok()) {
           std::cerr << status << '\n';
@@ -120,7 +119,6 @@ int RunEndpoint(int argc, char** argv) {
       }
     });
   }
-  executor.Start(true);
   return exit_code;
 }
 

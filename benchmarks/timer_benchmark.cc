@@ -82,7 +82,7 @@ class TimerBenchmark {
         measured_pending_(count) {}
 
   void Run() {
-    executor_.Post([this] {
+    executor_.Run([this] {
       loop_ = &executor_.event_loop();
       if (!coroutine_) {
         for (size_t i = 0; i < slots_.size(); ++i) {
@@ -99,15 +99,14 @@ class TimerBenchmark {
         }
         StartWarmup();
       }
-    });
 #if BASE_ENABLE_COROUTINES
-    if (coroutine_) {
-      for (size_t i = 0; i < slots_.size(); ++i) {
-        executor_.Spawn(&TimerBenchmark::RunTimer, this, i);
+      if (coroutine_) {
+        for (size_t i = 0; i < slots_.size(); ++i) {
+          executor_.Spawn(&TimerBenchmark::RunTimer, this, i);
+        }
       }
-    }
 #endif
-    executor_.Start(true);
+    });
     const uint64_t expected = period_us_ ? Iterations() * slots_.size() : 0;
     const uint64_t expected_checksum =
         period_us_ ? Iterations() * slots_.size() * (slots_.size() + 1) / 2 : 0;

@@ -23,7 +23,7 @@ int main(int argc, char** argv) {
   base::Executor executor;
   int exit_code = 0;
 #if BASE_DNS_EXAMPLE_COROUTINE
-  executor.Spawn([&]() -> base::coro::Task<void> {
+  executor.Run([&]() -> base::coro::Task<void> {
     auto opened = base::DnsResolver::Open(executor);
     if (!opened.ok()) {
       std::cerr << opened.status() << '\n';
@@ -46,7 +46,7 @@ int main(int argc, char** argv) {
 #else
   // The resolver remains alive until its deferred close callback runs.
   std::unique_ptr<base::DnsResolver> resolver;
-  executor.Post([&] {
+  executor.Run([&] {
     auto opened = base::DnsResolver::Open(executor);
     if (!opened.ok()) {
       std::cerr << opened.status() << '\n';
@@ -77,6 +77,5 @@ int main(int argc, char** argv) {
     }
   });
 #endif
-  executor.Start(true);
   return exit_code;
 }

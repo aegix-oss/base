@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/tests/test_support.h"
+#include "base/tests/executor_test_support.h"
 #include "base/thread_utils.h"
 
 #if defined(_WIN32)
@@ -107,33 +108,35 @@ void CurrentThread() {
   const auto caller = std::this_thread::get_id();
   bool ran = false, native_ran = false;
   int owned_value = 0;
-  executor.Post(
-      [p = std::make_unique<int>(7), &owned_value] { owned_value = *p; });
   Counts count;
-  executor.Post(PostCallback(count));
-  REQUIRE(count.moves == 1 && count.copies == 0 && count.calls == 0);
-  executor.Post([&] {
-    REQUIRE(std::this_thread::get_id() == caller && executor.IsCurrent());
-    REQUIRE(base::Executor::Current() == &executor);
-    REQUIRE(executor.event_loop().IsOnLoopThread());
-    CheckName();
-    Callback inline_callback(count);
-    executor.Invoke(inline_callback);
-    REQUIRE(count.moves == 1 && count.copies == 0);
-    REQUIRE(executor.Invoke([] { return 42; }) == 42);
-    const auto mutable_callback = [n = 10]() mutable { return ++n; };
-    REQUIRE(executor.Invoke(mutable_callback) == 11);
-    LogicError([&] { executor.Join(); });
-    executor.event_loop().PostTask([&] { native_ran = true; }).Detach();
-    executor.Stop();
-    executor.Invoke([&] { ran = true; });
+  executor.Run([&] {
+    executor.Post(
+        [p = std::make_unique<int>(7), &owned_value] { owned_value = *p; });
+    executor.Post(PostCallback(count));
+    REQUIRE(count.moves == 1 && count.copies == 0 && count.calls == 0);
+    executor.Post([&] {
+      REQUIRE(std::this_thread::get_id() == caller && executor.IsCurrent());
+      REQUIRE(base::Executor::Current() == &executor);
+      REQUIRE(executor.event_loop().IsOnLoopThread());
+      CheckName();
+      Callback inline_callback(count);
+      executor.Invoke(inline_callback);
+      REQUIRE(count.moves == 1 && count.copies == 0);
+      REQUIRE(executor.Invoke([] { return 42; }) == 42);
+      const auto mutable_callback = [n = 10]() mutable { return ++n; };
+      REQUIRE(executor.Invoke(mutable_callback) == 11);
+      LogicError([&] { executor.Join(); });
+      executor.event_loop().PostTask([&] { native_ran = true; }).Detach();
+      executor.Stop();
+      LogicError([&] { executor.Invoke([] {}); });
+      ran = true;
+    });
   });
-  executor.Start(true);
   REQUIRE(base::Executor::Current() == nullptr);
   REQUIRE(ran && native_ran && count.calls == 2 && owned_value == 7);
   REQUIRE(!executor.IsCurrent());
   executor.Join();
-  LogicError([&] { executor.Start(false); });
+  LogicError([&] { executor.Start(); });
   LogicError([&] { executor.Post([] {}); });
   LogicError([&] { (void)executor.event_loop(); });
 }
@@ -148,13 +151,13 @@ void WorkerThread() {
   std::promise<std::thread::id> identity;
   auto identity_result = identity.get_future();
   Counts before, after;
+  executor.Start();
   executor.Post(PostCallback(before));
   executor.Post([&] {
     CheckName();
     REQUIRE(base::Executor::Current() == &executor);
     identity.set_value(std::this_thread::get_id());
   });
-  executor.Start(false);
   const auto owner = Await(identity_result);
   REQUIRE(base::Executor::Current() == nullptr);
   REQUIRE(owner != std::this_thread::get_id() && !executor.IsCurrent());
@@ -225,15 +228,21 @@ void DirectEventLoopOrder() {
     base::Executor executor;
     std::vector<int> order;
     LogicError([&] { executor.Invoke([&] { order.push_back(0); }); });
-    executor.Post([&] { order.push_back(1); });
-    executor.Post([&] {
-      order.push_back(2);
-      executor.Post([&] { order.push_back(3); });
-      executor.event_loop().PostTask([&] { order.push_back(4); }).Detach();
-      executor.Post([&] { order.push_back(5); });
-      executor.Stop();
-    });
-    executor.Start(current);
+    auto entry = [&] {
+      executor.Post([&] { order.push_back(1); });
+      executor.Post([&] {
+        order.push_back(2);
+        executor.Post([&] { order.push_back(3); });
+        executor.event_loop().PostTask([&] { order.push_back(4); }).Detach();
+        executor.Post([&] { order.push_back(5); });
+        executor.Stop();
+      });
+    };
+    if (current) {
+      executor.Run(entry);
+    } else {
+      RunOnWorker(executor, entry);
+    }
     executor.Join();
     REQUIRE((order == std::vector<int>{1, 2, 3, 4, 5}));
   }
@@ -244,35 +253,29 @@ void DrainConcurrentProducers() {
   std::promise<void> entered, release;
   auto ready = entered.get_future();
   auto gate = release.get_future().share();
+  executor.Start();
   executor.Post([&] {
     entered.set_value();
     gate.wait();
   });
-  executor.Start(false);
   Await(ready);
   std::atomic<int> accepted{0}, executed{0};
   std::vector<std::thread> producers;
   for (int t = 0; t < 4; ++t) {
     producers.emplace_back([&] {
       for (int i = 0; i < 1000; ++i) {
-        try {
-          executor.Post([&] { ++executed; });
-          ++accepted;
-        } catch (const std::logic_error&) {
-          break;
-        }
+        executor.Post([&] { ++executed; });
+        ++accepted;
       }
     });
   }
-  const auto deadline = std::chrono::steady_clock::now() + 5s;
-  while (accepted.load() < 100 && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::yield();
-  }
-  REQUIRE(accepted.load() >= 100);
-  executor.Stop();
   for (auto& producer : producers) {
     producer.join();
   }
+  REQUIRE(accepted == 4000);
+  executor.Stop();
+  LogicError([&] { executor.Post([] {}); });
+  LogicError([&] { executor.Invoke([] {}); });
   release.set_value();
   executor.Join();
   REQUIRE(executed == accepted);
@@ -289,11 +292,11 @@ void ImmediateShutdown() {
   std::promise<void> release;
   auto ready = entered.get_future();
   auto gate = release.get_future().share();
+  executor.Start();
   executor.Post([&] {
     entered.set_value(std::this_thread::get_id());
     gate.wait();
   });
-  executor.Start(false);
   const auto owner = Await(ready);
   std::atomic<bool> destroyed_on_owner{false};
   std::atomic<int> executed{0};
@@ -305,28 +308,12 @@ void ImmediateShutdown() {
   for (int i = 0; i < 20000; ++i) {
     executor.Post([&] { ++executed; });
   }
-  std::promise<void> invoking, finished;
-  auto invoking_result = invoking.get_future(),
-       finished_result = finished.get_future();
-  std::thread waiter([&] {
-    invoking.set_value();
-    try {
-      executor.Invoke([&] { ++executed; });
-      REQUIRE(false);
-    } catch (const std::future_error& e) {
-      REQUIRE(e.code() ==
-              std::make_error_code(std::future_errc::broken_promise));
-    } catch (const std::logic_error&) {
-    }
-    finished.set_value();
-  });
-  Await(invoking_result);
   executor.Shutdown();
   executor.Shutdown();
+  LogicError([&] { executor.Post([] {}); });
+  LogicError([&] { executor.Invoke([] {}); });
   release.set_value();
   executor.Join();
-  Await(finished_result);
-  waiter.join();
   REQUIRE(executed == 0 && destroyed_on_owner);
 }
 
@@ -345,26 +332,32 @@ void LifecycleAndErrors() {
     } catch (const std::invalid_argument&) {
     }
     int ran = 0;
-    executor.Post([&] { ++ran; });
+    LogicError([&] { executor.Post([&] { ++ran; }); });
     executor.Stop();
-    executor.Start(true);
-    REQUIRE(ran == 1);
+    LogicError([&] { executor.Start(); });
+    LogicError([&] { executor.Run([] {}); });
+    REQUIRE(ran == 0);
   }
   {
     base::Executor executor;
     auto owned = std::make_shared<int>(1);
     std::weak_ptr<int> weak = owned;
-    executor.Post([owned] {});
+    LogicError([&] { executor.Post([owned] {}); });
     owned.reset();
     executor.Shutdown();
     REQUIRE(weak.expired());
-    LogicError([&] { executor.Start(true); });
+    LogicError([&] { executor.Start(); });
   }
   for (bool current : {true, false}) {
     base::Executor executor;
-    executor.Post([] { throw std::runtime_error("post failure"); });
     try {
-      executor.Start(current);
+      if (current) {
+        executor.Run([&] {
+          executor.Post([] { throw std::runtime_error("post failure"); });
+        });
+      } else {
+        RunOnWorker(executor, [] { throw std::runtime_error("post failure"); });
+      }
       executor.Join();
       REQUIRE(false);
     } catch (const std::runtime_error& e) {
@@ -374,8 +367,8 @@ void LifecycleAndErrors() {
   }
   {
     base::Executor executor;
-    executor.Start(false);
-    executor.Post([] { throw std::runtime_error("running post failure"); });
+    RunOnWorker(executor,
+                [] { throw std::runtime_error("running post failure"); });
     try {
       executor.Join();
       REQUIRE(false);
@@ -385,7 +378,7 @@ void LifecycleAndErrors() {
   }
   for (int i = 0; i < 30; ++i) {
     base::Executor executor;
-    executor.Start(false);
+    executor.Start();
     if (i % 2) {
       executor.Stop();
       executor.Join();
@@ -395,49 +388,48 @@ void LifecycleAndErrors() {
 void ShutdownFinishesCurrentTurn() {
   base::Executor executor;
   std::vector<int> order;
-  executor.Post([&] {
-    order.push_back(1);
-    executor.Post([&] { order.push_back(3); });  // A later EventLoop turn.
-    executor.Shutdown();
+  executor.Run([&] {
+    executor.Post([&] {
+      order.push_back(1);
+      executor.Post([&] { order.push_back(3); });  // A later EventLoop turn.
+      executor.Shutdown();
+    });
+    executor.Post(
+        [&] { order.push_back(2); });  // Already in the current snapshot.
   });
-  executor.Post(
-      [&] { order.push_back(2); });  // Already in the current snapshot.
-  executor.Start(true);
   REQUIRE((order == std::vector<int>{1, 2}));
 }
 void CurrentExecutorLookup() {
   REQUIRE(base::Executor::Current() == nullptr);
   base::Executor outer;
-  outer.Post([&] {
+  outer.Run([&] {
     REQUIRE(base::Executor::Current() == &outer);
     for (bool fail : {false, true}) {
       base::Executor inner;
-      inner.Post([&] {
-        REQUIRE(base::Executor::Current() == &inner);
-        REQUIRE(inner.IsCurrent() && outer.IsCurrent());
-        REQUIRE(inner.event_loop().IsOnLoopThread());
-        REQUIRE(outer.event_loop().IsOnLoopThread());
-        if (fail) {
-          throw std::runtime_error("nested failure");
-        }
-      });
-      inner.Stop();
       try {
-        inner.Start(true);
+        inner.Run([&] {
+          REQUIRE(base::Executor::Current() == &inner);
+          REQUIRE(inner.IsCurrent() && outer.IsCurrent());
+          REQUIRE(inner.event_loop().IsOnLoopThread());
+          REQUIRE(outer.event_loop().IsOnLoopThread());
+          if (fail) {
+            throw std::runtime_error("nested failure");
+          }
+          inner.Stop();
+        });
         REQUIRE(!fail);
       } catch (const std::runtime_error& error) {
         REQUIRE(fail && std::string_view(error.what()) == "nested failure");
       }
       REQUIRE(base::Executor::Current() == &outer);
     }
+    outer.Stop();
   });
-  outer.Stop();
-  outer.Start(true);
   REQUIRE(base::Executor::Current() == nullptr);
 
   base::Executor first, second;
-  first.Start(false);
-  second.Start(false);
+  first.Start();
+  second.Start();
   REQUIRE(first.Invoke([] { return base::Executor::Current(); }) == &first);
   REQUIRE(second.Invoke([] { return base::Executor::Current(); }) == &second);
   first.Invoke([&] {
@@ -453,7 +445,7 @@ void CurrentExecutorLookup() {
   for (bool current_thread : {true, false}) {
     base::Executor executor;
     bool cleaned = false;
-    executor.Post([&] {
+    auto entry = [&] {
       auto capture = std::shared_ptr<int>(new int(0), [&](int* value) {
         REQUIRE(base::Executor::Current() == &executor);
         cleaned = true;
@@ -463,9 +455,13 @@ void CurrentExecutorLookup() {
           .PostDelayedTask([capture = std::move(capture)] {},
                            base::TimeDelta::Infinite())
           .Detach();
-    });
-    executor.Stop();
-    executor.Start(current_thread);
+      executor.Stop();
+    };
+    if (current_thread) {
+      executor.Run(entry);
+    } else {
+      RunOnWorker(executor, entry);
+    }
     executor.Join();
     REQUIRE(cleaned && base::Executor::Current() == nullptr);
   }
@@ -475,7 +471,7 @@ void IdleControlRequests() {
   for (bool shutdown : {false, true}) {
     for (int i = 0; i != 8; ++i) {
       base::Executor executor;
-      executor.Start(false);
+      executor.Start();
       // Exercise both a request racing the first turn and an idle loop wake.
       executor.Invoke([] {});
       if (shutdown) {
@@ -489,7 +485,31 @@ void IdleControlRequests() {
   }
 }
 
+void RunEntry() {
+  base::Executor executor;
+  Counts rejected;
+  LogicError([&] { executor.Post(PostCallback(rejected)); });
+  REQUIRE(rejected.moves == 0 && rejected.calls == 0);
+  const auto caller = std::this_thread::get_id();
+  bool ran = false, posted = false;
+  executor.Run([&, value = std::make_unique<int>(42)] {
+    REQUIRE(std::this_thread::get_id() == caller);
+    REQUIRE(executor.IsCurrent() && executor.event_loop().IsBound());
+    // The entry is executed inside RunOnce, after initialization, not by Run
+    // before the event loop starts dispatching.
+    REQUIRE(!executor.event_loop().RunOnce(base::TimeDelta::Zero()).ok());
+    REQUIRE(*value == 42);
+    executor.Post([&] { posted = true; });
+    REQUIRE(!posted);
+    ran = true;
+    executor.Stop();
+  });
+  REQUIRE(ran && posted);
+  LogicError([&] { executor.Run([] {}); });
+}
+
 int main() {
+  RunEntry();
   IdleControlRequests();
   CurrentExecutorLookup();
   CurrentThread();

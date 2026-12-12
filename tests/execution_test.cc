@@ -7,8 +7,9 @@ namespace {
 // Record the logical wait deadline without relying on OS scheduling precision.
 class RecordingLoop : public base::EventLoop {
  public:
-  RecordingLoop() : EventLoop(*base::Clock::Get()) {}
-  ~RecordingLoop() override { CloseSockets(); }
+  RecordingLoop() : EventLoop(*base::Clock::Get()) { REQUIRE_OK(Bind()); }
+
+  ~RecordingLoop() override { REQUIRE_OK(Close()); }
   bool SupportsEdgeTriggered() const override { return true; }
   void WakeUp() override {}
   base::NativeHandle native_handle() const override { return {}; }

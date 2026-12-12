@@ -20,7 +20,7 @@
 
 ### 设计原理
 
-`EventLoop` 统一管理调度规则，平台后端负责原生等待、唤醒和 socket 监听。创建事件循环的线程也是驱动循环和执行回调的线程。应用可以自行调用 `RunOnce()`，也可以由 [Executor](executor.h) 在当前线程或工作线程上创建并驱动循环。跨线程投递任务会唤醒所属线程，回调仍在所属线程执行。
+`EventLoop` 统一管理调度规则，平台后端负责原生等待、唤醒和 socket 监听。构造不绑定线程，调用 `Bind()` 的线程负责驱动循环和执行回调。应用可以自行调用 `RunOnce()`，也可以由 [Executor](executor.h) 通过 `Run(callback)` 在当前线程、或通过 `Start()` 在新工作线程绑定并驱动循环。跨线程投递任务会唤醒所属线程，回调仍在所属线程执行。
 
 一轮 `RunOnce()` 依次处理普通任务快照、到期定时器和 execution hook，再等待原生事件、分发 socket 就绪通知，最后再次检查定时器和 hook。IOCP 原生完成通知在底层等待阶段处理。回调中新投递的普通任务留到后续轮次，避免递归排空队列。延迟任务与可复用 Timer 共用基于单调时钟的截止时间堆；下一次定时器、hook 返回的等待提示和 `max_wait` 共同决定原生等待截止时间。`max_wait` 约束等待时间，不限制用户回调的执行时长。
 
@@ -227,6 +227,11 @@ int main() {
     return 1;
   }
   auto& loop = **result;
+  auto bound = loop.Bind();
+  if (!bound.ok()) {
+    std::cerr << bound << '\n';
+    return 1;
+  }
   bool done = false;
   auto task = loop.PostDelayedTask([&done] {
     std::cout << "hello from base\n";
@@ -237,13 +242,15 @@ int main() {
     auto status = loop.RunOnce();
     if (!status.ok()) {
       std::cerr << status << '\n';
+      (void)loop.Close();
       return 1;
     }
   }
+  return loop.Close().ok() ? 0 : 1;
 }
 ```
 
-示例在等待期间保留 `task` 句柄。延迟到期后，回调打印 `hello from base` 并设置退出标志。回调和循环条件都在创建事件循环的线程上执行。
+示例在等待期间保留 `task` 句柄。延迟到期后，回调打印 `hello from base` 并设置退出标志。构造不绑定线程：在工作线程调用 `Bind()` 成功后才能投递任务；停止生产者、完成 I/O 清理后，在该线程调用 `Close()`。未绑定或已关闭的对象在所有并发访问结束后可由其他线程析构。只允许绑定一次，`CheckOwner()` 仅检查归属，不隐式绑定。
 
 在应用目录构建：
 
@@ -261,28 +268,27 @@ cmake --build build-app --config Release --target hello
 
 int main() {
   base::Executor worker("io-worker");
-  worker.Start(false);  // 工作线程的 EventLoop 初始化完成后返回。
+  worker.Start();  // 工作线程的 EventLoop 初始化完成后返回。
   worker.Post([] { /* 异步执行任务 */ });
   const int result = worker.Invoke([] { return 42; });
   worker.Stop();  // 关闭投递，执行已接收的普通任务后退出。
   worker.Join();
 
   base::Executor current("main-loop");
-  current.Post([&] { current.Stop(); });  // 支持在 Start 前投递。
-  current.Start(true);  // 当前线程进入事件循环，退出前一直阻塞。
+  current.Run([&] { current.Stop(); });  // 当前线程驱动循环，不创建工作线程。
   return result == 42 ? 0 : 1;
 }
 ```
 
-每个 Executor 只启动一次，EventLoop 在实际运行线程上创建和销毁。`event_loop()` 只能在该线程访问，例如在 `Post` 或 `Invoke` 回调中注册 socket、创建定时器。退出驱动循环应使用 Executor 的生命周期接口。
+每个 Executor 只能通过 `Start()` 或 `Run(callback)` 启动一次。它持有未绑定的 EventLoop，由实际运行线程绑定和关闭。`Run` 在初始化完成后，由事件循环执行普通或协程入口，并持续驱动直到退出；入口返回不会自动停止循环。`event_loop()` 只能在所属线程访问，退出驱动循环应使用 Executor 的生命周期接口。
 
-`Post` 只在 EventLoop 初始化前进入暂存队列，启动时按顺序投递；运行后直接转发到 `EventLoop::PostTask`，不增加 Executor 节点或队列。仅启动前的任务需要额外存储（`unique_ptr` 加 `packaged_task`）。`Invoke` 在创建任务和 future 前检查原子运行标志，未运行时直接抛出 `std::logic_error`；投递时在锁内再次检查关闭状态。
+`Post`、`Invoke` 和 `Spawn` 要求 `Start()` 已成功，或处于 `Run` 运行期间。启动前及停止后的调用抛出 `std::logic_error`，不再提供启动前暂存队列。`Post` 直接转发到 EventLoop，不获取 Executor 的锁；跨线程队列同步仍由 TaskScheduler 负责。
 
 `Stop()` 立即关闭投递，排空已接收的普通任务，并等待协程根任务及其子任务结束；协程等待的定时器也会等待，普通延迟任务则不保证执行。`Shutdown()` 关闭投递，在当前一轮 EventLoop 完成后取消协程；已进入本轮快照的回调仍可能执行，后续轮次的 Executor 普通任务会取消。必要的 EventLoop 完成通知继续处理，直到 Nursery 关闭。取消是协作式的，不支持取消的等待可能延迟退出。两者都不会中断正在执行的回调。`Join()` 只等待结束，不请求退出，也不能在回调中调用。析构执行 `Shutdown()` 并等待退出；需要排空时，应显式调用 `Stop()` 再 `Join()`。
 
-`Post` 保存回调时右值移动一次、左值复制一次，支持 move-only 捕获，并沿用 EventLoop 的右值调用约束；仅提供 `operator() &` 的对象由调用方适配。`Invoke` 同步借用回调，可直接调用的对象不发生复制或移动，修改其内部状态会作用于原对象；const 对象需要非 const 调用时会创建一个局部副本。同线程直接执行，跨线程通过 `packaged_task` 和 `future` 传递结果或异常；原回调的所有权及析构仍归调用方。被取消的同步调用会收到带有 `broken_promise` 的 `std::future_error`。`Post` 回调未捕获的异常会停止循环，并在清理后通过 `Join()` 或 `Start(true)` 重新抛出。关闭后的投递抛出 `std::logic_error`。
+`Post` 保存回调时右值移动一次、左值复制一次，支持 move-only 捕获，并沿用 EventLoop 的右值调用约束；仅提供 `operator() &` 的对象由调用方适配。`Invoke` 同步借用回调，可直接调用的对象不发生复制或移动，修改其内部状态会作用于原对象；const 对象需要非 const 调用时会创建一个局部副本。同线程直接执行，跨线程通过 `packaged_task` 和 `future` 传递结果或异常；原回调的所有权及析构仍归调用方。被取消的同步调用会收到带有 `broken_promise` 的 `std::future_error`。`Post` 回调未捕获的异常会停止循环，并在清理后通过 `Join()` 或 `Run(callback)` 重新抛出。关闭后的投递抛出 `std::logic_error`。
 
-`Start`、`Join` 和析构须由调用方串行执行。对象存活期间，`Post`、`Invoke`、`Stop` 和 `Shutdown` 支持并发调用。析构前先停止生产者，不要在自身回调中销毁 Executor。线程名称设置受操作系统限制；`Start(true)` 会设置调用线程名称，退出时不恢复。
+`Start`、`Run`、`Join` 和析构须由调用方串行执行。运行期间支持多个生产者并发投递。调用 `Stop`、`Shutdown` 或析构前，必须先停止生产者，并等待所有 `Post/Invoke/Spawn` 调用返回；不要求已投递的异步任务执行完毕。回调主动停止循环或通过未捕获异常退出时，也须遵守这一约定。`running_` 仅拒绝未运行时的调用，不保护与关闭并发的投递。不要在自身回调中销毁 Executor。线程名称设置受操作系统限制；`Run(callback)` 会设置调用线程名称，退出时不恢复。
 
 Executor 使用现有 logging 模块：Info 记录构造、析构、等待线程退出、启动请求、循环就绪/退出及首次 Stop/Shutdown 请求；Error 记录循环失败。日志包含线程名称和 Executor 地址，需在启动任务前安装 logger 才会输出。
 
@@ -304,7 +310,7 @@ base::coro::Task<void> Work(base::Executor& executor) {
 
 int main() {
   base::Executor executor;
-  executor.Start(false);
+  executor.Start();
   executor.Spawn(Work, std::ref(executor));
   executor.Stop();
   executor.Join();

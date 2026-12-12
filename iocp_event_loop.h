@@ -65,7 +65,8 @@ class IocpEventLoop final : public EventLoop {
       const Clock&);
 
  private:
-  base::Status Initialize();
+  base::Status Initialize() override;
+  void Uninitialize() noexcept override;
   // After socket activity, try one ready completion before preparing a finite
   // wait. Otherwise arm the shared high-resolution timer and consume a batch.
   // Socket enumeration errors are returned with dispatch errors.

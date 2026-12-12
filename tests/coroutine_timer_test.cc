@@ -20,7 +20,7 @@ std::unique_ptr<base::Timer> NewTimer(base::EventLoop& loop) {
 void ModesAndReuse() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     REQUIRE(base::IsFailedPrecondition(co_await timer->async_wait()));
@@ -57,16 +57,15 @@ void ModesAndReuse() {
     REQUIRE(base::IsCancelled(co_await timer->async_wait()));
     REQUIRE(base::IsFailedPrecondition(co_await timer->async_wait()));
     done = true;
+    executor.Stop();
   });
-  executor.Stop();
-  executor.Start(true);
   REQUIRE(done);
 }
 
 void RescheduleAndSingleWaiter() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     // A due timer can be postponed before its ready entry is dispatched.
@@ -106,16 +105,15 @@ void RescheduleAndSingleWaiter() {
     REQUIRE(std::get<0>(results).ok());
     REQUIRE(base::IsFailedPrecondition(std::get<1>(results)));
     done = true;
+    executor.Stop();
   });
-  executor.Stop();
-  executor.Start(true);
   REQUIRE(done);
 }
 
 void CancelAndDestroy() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     bool returned = false;
@@ -152,16 +150,15 @@ void CancelAndDestroy() {
     timer.reset();
     REQUIRE(base::IsCancelled(co_await std::move(wait)));
     done = true;
+    executor.Stop();
   });
-  executor.Stop();
-  executor.Start(true);
   REQUIRE(done);
 }
 
 void CorralCancellation() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     REQUIRE_OK(timer->SetDeadline(Timestamp::Infinite()));
@@ -187,16 +184,15 @@ void CorralCancellation() {
     REQUIRE_OK(timer->SetDeadline(loop.clock().Now()));
     REQUIRE_OK(co_await timer->async_wait());
     done = true;
+    executor.Stop();
   });
-  executor.Stop();
-  executor.Start(true);
   REQUIRE(done);
 }
 
 void SameBatchAndStoppedAdmission() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     auto cancelling = loop.CreateTimer([&] { timer->Cancel(); });
@@ -215,16 +211,17 @@ void SameBatchAndStoppedAdmission() {
     REQUIRE(base::IsCancelled(co_await timer->async_wait()));
     REQUIRE(!timer);
     done = true;
+    // Ordinary EventLoop admission is already closed, so no drain fence can
+    // be posted. Timer cleanup above has completed; request immediate exit.
+    executor.Shutdown();
   });
-  executor.Stop();
-  executor.Start(true);
   REQUIRE(done);
 }
 
 void ShutdownAndLoopLifetime() {
   base::Executor executor;
   bool unwound = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     struct Guard {
       bool& unwound;
       ~Guard() { unwound = true; }
@@ -235,7 +232,6 @@ void ShutdownAndLoopLifetime() {
     co_await timer->async_wait();
     REQUIRE(false);
   });
-  executor.Start(true);
   REQUIRE(unwound);
 
   auto loop = NewLoop();
@@ -254,7 +250,7 @@ void ShutdownAndLoopLifetime() {
 void DeferredNotificationReuse() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     for (int i = 0; i != 8; ++i) {
@@ -289,9 +285,8 @@ void DeferredNotificationReuse() {
     REQUIRE_OK(timer->SetDeadline(loop.clock().Now()));
     REQUIRE_OK(co_await timer->async_wait());
     done = true;
+    executor.Stop();
   });
-  executor.Stop();
-  executor.Start(true);
   REQUIRE(done);
 }
 

@@ -8,7 +8,7 @@ namespace coro = base::coro;
 int main() {
   base::Executor executor;
   int cleaned = 0;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     for (int i = 0; i < 1000; ++i) {
       co_await coro::try_([&]() -> coro::Task<void> {
         co_await executor.Yield();
@@ -19,6 +19,5 @@ int main() {
     }
     executor.Stop();
   });
-  executor.Start(true);
   REQUIRE(cleaned == 1000);
 }

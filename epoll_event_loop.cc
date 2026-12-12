@@ -65,10 +65,12 @@ void DrainWakeCounter(int fd) {
 }  // namespace
 
 EpollEventLoop::~EpollEventLoop() {
+  CheckClosed();
+}
+
+void EpollEventLoop::Uninitialize() noexcept {
   // Tear down watches while the queue still exists. Retired contexts remain
   // owned by members until after port close, including failed-DEL contexts.
-  StopAcceptingTasks();
-  CloseSockets();
   if (timer_.completion.fd >= 0) {
     if (close(timer_.completion.fd) < 0) {
       (void)SystemError("close(timerfd)", timer_.completion.fd);
@@ -84,9 +86,17 @@ EpollEventLoop::~EpollEventLoop() {
       (void)SystemError("close(epoll)", port_);
     }
   }
+  timer_.completion.fd = -1;
+  wake_.completion.fd = -1;
+  port_ = -1;
+  socket_watches_.clear();
+  retired_socket_watches_.clear();
 }
 
 NativeHandle EpollEventLoop::native_handle() const {
+  if (!IsBound()) {
+    return -1;
+  }
   native_io_used_.store(true, std::memory_order_relaxed);
   return port_;
 }
@@ -117,6 +127,9 @@ base::Status EpollEventLoop::Unregister(int fd) {
 }
 
 void EpollEventLoop::WakeUp() {
+  if (!IsBound()) {
+    return;
+  }
   if (wake_pending_.load(std::memory_order_acquire) ||
       wake_pending_.exchange(true, std::memory_order_acq_rel)) {
     return;

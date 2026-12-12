@@ -66,9 +66,60 @@ void OnReceive(base::NativeCompletionEvent* event) {
   REQUIRE(std::this_thread::get_id() == receive->owner);
   receive->done = true;
 }
+
+#if !defined(_WIN32)
+void NativeHandleAfterTasks() {
+  auto loop = NewLoop();
+  int tasks = 0;
+  for (int i = 0; i < 16; ++i) {
+    loop->PostTask([&] { ++tasks; }).Detach();
+    REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
+  }
+  REQUIRE(tasks == 16);
+  struct PipeRead {
+    base::NativeCompletion completion;
+    int fd;
+    bool done = false;
+  } receive;
+  int pipe_fds[2];
+  REQUIRE(pipe(pipe_fds) == 0);
+  receive.fd = pipe_fds[0];
+  receive.completion.callback = [](base::NativeCompletionEvent* event) {
+#if defined(__APPLE__)
+    auto* pending = static_cast<PipeRead*>(event->udata);
+#else
+    auto* pending = static_cast<PipeRead*>(event->data.ptr);
+#endif
+    char value;
+    REQUIRE(read(pending->fd, &value, 1) == 1 && value == 'x');
+    pending->done = true;
+  };
+  // An adapter may use the native queue directly, bypassing Register().
+  // Exposing the handle must restore polling even after task-only turns.
+  const auto port = loop->native_handle();
+#if defined(__APPLE__)
+  struct kevent change;
+  EV_SET(&change, pipe_fds[0], EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, &receive);
+  REQUIRE(kevent(port, &change, 1, nullptr, 0, nullptr) == 0);
+#else
+  epoll_event event{};
+  event.events = EPOLLIN;
+  event.data.ptr = &receive;
+  REQUIRE(epoll_ctl(port, EPOLL_CTL_ADD, pipe_fds[0], &event) == 0);
+#endif
+  REQUIRE(write(pipe_fds[1], "x", 1) == 1);
+  REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
+  REQUIRE(receive.done);
+  close(pipe_fds[0]);
+  close(pipe_fds[1]);
+}
+#endif
 }  // namespace
 
 int main() {
+#if !defined(_WIN32)
+  NativeHandleAfterTasks();
+#endif
 #if defined(_WIN32)
   WSADATA data;
   REQUIRE(WSAStartup(MAKEWORD(2, 2), &data) == 0);

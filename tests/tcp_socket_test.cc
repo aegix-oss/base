@@ -38,7 +38,7 @@ base::SocketAddress Loopback(int family) {
 }
 
 struct Pair {
-  std::unique_ptr<base::EventLoop> loop = NewLoop();
+  TestLoopPtr loop = NewLoop();
   std::unique_ptr<base::TcpSocket> listener, client, server;
 
   void Open(int family, bool readiness = false) {
@@ -358,7 +358,7 @@ void ConcurrentConnections() {
 void CoroutineOperations() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     base::SocketOptions options;
     options.receive_buffer_size = options.send_buffer_size = 4096;
     auto opened = base::TcpSocket::Open(executor, options);
@@ -450,14 +450,13 @@ void CoroutineOperations() {
     });
     executor.Stop();
   });
-  executor.Start(true);
   REQUIRE(done);
 }
 
 void ShutdownCancelsAccept() {
   base::Executor executor;
   bool drained = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto opened = base::TcpSocket::Open(executor);
     REQUIRE(opened.ok());
     auto socket = std::move(*opened);
@@ -475,7 +474,6 @@ void ShutdownCancelsAccept() {
       drained = true;
     });
   });
-  executor.Start(true);
   REQUIRE(drained);
 }
 #endif

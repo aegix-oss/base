@@ -57,7 +57,7 @@ void NativeCallbacks() {
   int completed = 0;
   bool submitted = false;
   std::vector<base::SocketAddress> retained;
-  executor.Post([&] {
+  executor.Run([&] {
     REQUIRE(base::IsInvalidArgument(DnsResolver::Open(executor, 0).status()));
     auto opened = DnsResolver::Open(executor);
     REQUIRE(opened.ok());
@@ -125,7 +125,6 @@ void NativeCallbacks() {
         AF_INET));
     submitted = true;
   });
-  executor.Start(true);
   REQUIRE(completed == 4 && retained.front() == Address("127.0.0.1", 1234));
 }
 
@@ -171,7 +170,7 @@ void CancellationAndClose(bool close_running) {
   gate = &state;
   auto entered = state.entered.get_future();
   base::Executor executor;
-  executor.Start(false);
+  executor.Start();
   std::unique_ptr<DnsResolver> resolver;
   int completed = 0;
   DnsResolver::RequestId first = 0, second = 0;
@@ -255,7 +254,7 @@ void FailuresAndReuse() {
   base::Executor executor;
   std::unique_ptr<DnsResolver> resolver;
   int completed = 0;
-  executor.Post([&] {
+  executor.Run([&] {
     state.owner = std::this_thread::get_id();
     auto opened =
         base::DnsResolverTestPeer::Open(executor, 1, ControlledLookup);
@@ -281,7 +280,6 @@ void FailuresAndReuse() {
       }));
     }));
   });
-  executor.Start(true);
   REQUIRE(completed == 3 && state.calls == 3);
   gate = nullptr;
 }
@@ -292,7 +290,7 @@ namespace coro = base::coro;
 void CoroutineResults() {
   base::Executor executor;
   bool finished = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto opened = DnsResolver::Open(executor);
     REQUIRE(opened.ok());
     auto resolver = std::move(*opened);
@@ -314,7 +312,6 @@ void CoroutineResults() {
     finished = true;
     executor.Stop();
   });
-  executor.Start(true);
   REQUIRE(finished);
 }
 
@@ -325,6 +322,7 @@ void CoroutineCancellation(bool shutdown) {
   base::Executor executor;
   bool cleaned = false, continued = false;
   coro::Event interrupt;
+  executor.Start();
   executor.Spawn([&]() -> coro::Task<void> {
     state.owner = std::this_thread::get_id();
     auto opened =
@@ -348,17 +346,19 @@ void CoroutineCancellation(bool shutdown) {
     });
     executor.Stop();
   });
-  executor.Start(false);
   Ready(entered);
   if (shutdown) {
-    executor.Invoke([&] {
-      // Release DNS on a later turn, after Shutdown has cancelled the nursery.
-      // Direct EventLoop work remains available for cancellation draining.
+    std::promise<void> submitted;
+    auto ready = submitted.get_future().share();
+    executor.Post([&, ready] {
+      ready.get();  // The producer's Post has returned before closing starts.
+      // Release DNS on the next turn, after nursery cancellation has started.
       executor.event_loop()
           .PostTask([&] { state.release.set_value(); })
           .Detach();
       executor.Shutdown();
     });
+    submitted.set_value();
   } else {
     executor.Invoke([&] { interrupt.trigger(); });
     state.release.set_value();

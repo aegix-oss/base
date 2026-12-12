@@ -79,16 +79,18 @@ base::Status WinsockError(const char* operation, SocketFd fd) {
 }  // namespace
 
 IocpEventLoop::IocpEventLoop(const Clock& clock) : EventLoop(clock) {
-  // OS resources are acquired by Initialize so factory errors can be returned
-  // as Status while this destructor still handles partially initialized state.
+  // Bind acquires OS resources on the owner; Close releases partial or complete
+  // initialization there before this object may be destroyed elsewhere.
 }
 
 IocpEventLoop::~IocpEventLoop() {
+  CheckClosed();
+}
+
+void IocpEventLoop::Uninitialize() noexcept {
   // Stop sources before closing their sole IOCP consumer. Retired watch nodes
   // remain member-owned through port close; cancellation alone does not make a
   // completion pointer already dequeued into a native batch safe to reclaim.
-  StopAcceptingTasks();
-  CloseSockets();
   if (timer_packet_) {
     const auto status = WaitApi().cancel(timer_packet_, TRUE);
     // PENDING is not permission to reuse the packet. During destruction no
@@ -117,9 +119,18 @@ IocpEventLoop::~IocpEventLoop() {
       (void)WindowsError("CloseHandle(timer wait packet)");
     }
   }
+  timer_ = nullptr;
+  timer_packet_ = nullptr;
+  port_ = nullptr;
+  external_port_ = nullptr;
+  socket_watches_.clear();
+  retired_socket_watches_.clear();
 }
 
 NativeHandle IocpEventLoop::native_handle() const {
+  if (!IsBound()) {
+    return nullptr;
+  }
   return port_;
 }
 
@@ -128,6 +139,9 @@ const char* IocpEventLoop::wait_mechanism() const {
 }
 
 base::Status IocpEventLoop::AssociateHandle(HANDLE handle) {
+  if (!IsBound()) {
+    return FailedPreconditionError("EventLoop is not bound");
+  }
   BASE_CHECK(IsOnLoopThread());
   if (socket_watches_.contains(reinterpret_cast<SocketFd>(handle))) {
     BASE_LOG_EVERY_N_SEC(
@@ -180,6 +194,9 @@ base::Status IocpEventLoop::DispatchCompletionsForShutdown(
 
 base::Status IocpEventLoop::Submit(NativeCompletion& completion,
                                    uint32_t bytes) {
+  if (!IsBound()) {
+    return FailedPreconditionError("EventLoop is not bound");
+  }
   if (!completion.callback) {
     BASE_LOG_EVERY_N_SEC(
         Warning, 5, "IocpEventLoop::Submit rejected empty completion callback");
@@ -192,6 +209,9 @@ base::Status IocpEventLoop::Submit(NativeCompletion& completion,
 }
 
 void IocpEventLoop::WakeUp() {
+  if (!IsBound()) {
+    return;
+  }
   if (wake_pending_.load(std::memory_order_acquire) ||
       wake_pending_.exchange(true, std::memory_order_acq_rel)) {
     return;

@@ -166,7 +166,7 @@ void Callback(Measurement& measurement) {
                    .ok());
     socket->Close();
   };
-  executor.Post([&] {
+  executor.Run([&] {
     socket = Open(executor, measurement);
     packet = {{&payload, 1}, *socket->LocalAddress()};
     BASE_CHECK(socket
@@ -184,13 +184,12 @@ void Callback(Measurement& measurement) {
     measurement.Start();
     send();
   });
-  executor.Start(true);
 }
 
 #if BASE_ENABLE_COROUTINES
 void Coroutine(Measurement& measurement) {
   base::Executor executor;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto socket = Open(executor, measurement);
     co_await coro::try_([&]() -> coro::Task<void> {
       base::ConstBuffer payload(measurement.bytes);
@@ -210,7 +209,6 @@ void Coroutine(Measurement& measurement) {
     });
     executor.Stop();
   });
-  executor.Start(true);
 }
 #endif
 
@@ -360,9 +358,8 @@ class QuicheSocket final : public base::SocketEventListener {
 void Quiche(Measurement& measurement) {
   base::Executor executor;
   std::unique_ptr<QuicheSocket> socket;
-  executor.Post(
+  executor.Run(
       [&] { socket = std::make_unique<QuicheSocket>(executor, measurement); });
-  executor.Start(true);
 }
 #endif
 

@@ -48,7 +48,8 @@ class EpollEventLoop final : public EventLoop {
   explicit EpollEventLoop(const Clock& clock);
 
  private:
-  base::Status Initialize();
+  base::Status Initialize() override;
+  void Uninitialize() noexcept override;
   // Compute remaining time again after EINTR. Kernel events are dispatched in
   // bounded batches; socket listener invocation remains in the base class.
   base::Status Wait(Timestamp deadline) override;

@@ -219,7 +219,7 @@ class ScopedTask {
 
   ScopedTask& operator=(const ScopedTask&) = delete;
 
-  // Cancel/destruction while the scheduler exists require the owner thread,
+  // Cancel/destruction before the scheduler is closed require the owner thread,
   // even if the callback has already finished. Idempotent, not preemptive: a
   // running callback completes normally. Cancellation preserves handle
   // validity.
@@ -235,7 +235,7 @@ class ScopedTask {
   bool IsPending() const;
 
   // True after successful submission until moved-from/detached, even when the
-  // task has completed, was cancelled, or its EventLoop has been destroyed.
+  // task has completed, was cancelled, or its EventLoop was closed/destroyed.
   bool IsValid() const { return task_ != nullptr; }
 
  private:

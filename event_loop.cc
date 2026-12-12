@@ -36,11 +36,98 @@ bool ValidSocketEvents(SocketEventMask events) {
 EventLoop::EventLoop(const Clock& clock) : clock_(clock), scheduler_(clock) {}
 
 EventLoop::~EventLoop() {
-  scheduler_.CheckOwner();
+  CheckClosed();
+}
+
+void EventLoop::CheckClosed() const {
+  const auto state = state_.load(std::memory_order_acquire);
+  BASE_CHECK(state == State::kUnbound || state == State::kClosed);
   BASE_CHECK(!running_);
   BASE_CHECK(sockets_.empty());
-  StopAcceptingTasks();
 }
+
+Status EventLoop::Bind() {
+  auto expected = State::kUnbound;
+  if (!state_.compare_exchange_strong(expected, State::kBinding,
+                                      std::memory_order_acq_rel)) {
+    return FailedPreconditionError("EventLoop can only be bound once");
+  }
+  try {
+    scheduler_.Bind();
+    auto status = Initialize();
+    if (status.ok()) {
+      state_.store(State::kBound, std::memory_order_release);
+      return status;
+    }
+    (void)Close();
+    return status;
+  } catch (...) {
+    if (scheduler_.IsOwner()) {
+      (void)Close();
+    } else {
+      state_.store(State::kClosed, std::memory_order_release);
+    }
+    throw;
+  }
+}
+
+Status EventLoop::Close() {
+  auto state = state_.load(std::memory_order_acquire);
+  if (state == State::kClosed) {
+    return OkStatus();
+  }
+  if (state == State::kUnbound) {
+    if (state_.compare_exchange_strong(state, State::kClosed,
+                                       std::memory_order_acq_rel)) {
+      return OkStatus();
+    }
+    return FailedPreconditionError("EventLoop binding is in progress");
+  }
+  if (!scheduler_.IsOwner() || running_ || state == State::kClosing) {
+    return FailedPreconditionError("EventLoop Close requires an idle owner");
+  }
+  state_.store(State::kClosing, std::memory_order_release);
+  scheduler_.Close();
+  ready_.clear();
+  // Capture destructors may unregister other hooks or socket watches. Inactive
+  // snapshots keep hook storage alive while such reentrant cleanup executes.
+  for (auto& registration : execution_registrations_) {
+    registration->active = false;
+  }
+  execution_snapshot_.clear();
+  execution_snapshot_.swap(execution_registrations_);
+  execution_snapshot_.clear();
+  try {
+    CloseSockets();
+  } catch (...) {
+    // An allocation failure while removing a watch must not strand the native
+    // queue or leave the object bound. No user dispatch is active at this
+    // point.
+    for (auto& entry : sockets_) {
+      entry.second->active = false;
+      entry.second->listener = nullptr;
+    }
+    sockets_.clear();
+    pending_sockets_.clear();
+    artificial_sockets_.clear();
+    socket_batch_.clear();
+    Uninitialize();
+    state_.store(State::kClosed, std::memory_order_release);
+    throw;
+  }
+  pending_sockets_.clear();
+  artificial_sockets_.clear();
+  socket_batch_.clear();
+  Uninitialize();
+  state_.store(State::kClosed, std::memory_order_release);
+  return OkStatus();
+}
+
+Status EventLoop::Initialize() {
+  return OkStatus();
+}
+
+void EventLoop::Uninitialize() noexcept {}
 
 ScopedTask EventLoop::RejectEmptyTask() {
   BASE_LOG_EVERY_N_SEC(Warning, 5,
@@ -49,6 +136,9 @@ ScopedTask EventLoop::RejectEmptyTask() {
 }
 
 Status EventLoop::ValidateTimer(bool empty) {
+  if (!IsBound()) {
+    return FailedPreconditionError("EventLoop is not bound");
+  }
   scheduler_.CheckOwner();
   if (empty) {
     BASE_LOG_EVERY_N_SEC(Warning, 5,
@@ -74,6 +164,9 @@ StatusOr<std::unique_ptr<Timer>> EventLoop::CreateTimer() {
 #endif
 
 Status EventLoop::ValidateExecution(bool empty) {
+  if (!IsBound()) {
+    return FailedPreconditionError("EventLoop is not bound");
+  }
   scheduler_.CheckOwner();
   if (empty) {
     BASE_LOG_EVERY_N_SEC(
@@ -108,6 +201,9 @@ bool EventLoop::UnregisterExecution(uint64_t id) {
 base::Status EventLoop::RegisterSocket(SocketFd fd,
                                        SocketEventMask events,
                                        SocketEventListener* listener) {
+  if (!IsBound()) {
+    return FailedPreconditionError("EventLoop is not bound");
+  }
   scheduler_.CheckOwner();
   if (!ValidSocket(fd) || !ValidSocketEvents(events) || !listener) {
     BASE_LOG_EVERY_N_SEC(Warning, 5,
@@ -215,7 +311,10 @@ base::Status EventLoop::ArtificiallyNotifyEvent(SocketFd fd,
 }
 
 base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
-  scheduler_.CheckOwner();
+  if (!IsBound() || !scheduler_.IsOwner()) {
+    return FailedPreconditionError(
+        "EventLoop RunOnce requires its bound owner");
+  }
   if (running_) {
     BASE_LOG_EVERY_N_SEC(Warning, 5, "EventLoop::RunOnce rejected nested call");
     return base::FailedPreconditionError("nested RunOnce");
@@ -281,7 +380,9 @@ base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
 }
 
 bool EventLoop::IsOnLoopThread() const {
-  return scheduler_.IsOwner();
+  const auto state = state_.load(std::memory_order_acquire);
+  return state != State::kUnbound && state != State::kClosed &&
+         scheduler_.IsOwner();
 }
 
 const Clock& EventLoop::clock() const {
@@ -444,10 +545,6 @@ base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(const Clock& clock) {
   auto loop = std::unique_ptr<EpollEventLoop>(new EpollEventLoop(clock));
 #endif
 #if !defined(_WIN32)
-  const base::Status status = loop->Initialize();
-  if (!status.ok()) {
-    return status;
-  }
   return std::unique_ptr<EventLoop>(std::move(loop));
 #endif
 }
@@ -457,18 +554,10 @@ base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(EventLoopType type,
                                                            const Clock& clock) {
   if (type == EventLoopType::kIocp) {
     auto loop = std::unique_ptr<IocpEventLoop>(new IocpEventLoop(clock));
-    const auto status = loop->Initialize();
-    if (!status.ok()) {
-      return status;
-    }
     return std::unique_ptr<EventLoop>(std::move(loop));
   }
   if (type == EventLoopType::kWfmo) {
     auto loop = std::unique_ptr<WfmoEventLoop>(new WfmoEventLoop(clock));
-    const auto status = loop->Initialize();
-    if (!status.ok()) {
-      return status;
-    }
     return std::unique_ptr<EventLoop>(std::move(loop));
   }
   LOGW("Invalid EventLoop type");

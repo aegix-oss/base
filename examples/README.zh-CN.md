@@ -78,7 +78,9 @@ IOCP 常规批量出队容量为 16，与内置 MsQuic worker 一致；这不是
 
 ```cpp
 auto loop = base::CreateEventLoop(base::EventLoopType::kWfmo);
-// 检查 StatusOr 后使用同一套 PostTask / PostDelayedTask / Timer / socket API。
+// 检查 StatusOr，在工作线程调用 (*loop)->Bind() 并检查结果后，
+// 使用同一套 PostTask / PostDelayedTask / Timer / socket API。
+// 结束生产者和 I/O 后，在工作线程调用 (*loop)->Close()；随后可异线程析构。
 ```
 
 WFMO 直接等待 WSAEVENT 和一次性高分辨率 timer，不需要 wait completion packet 或辅助线程；共享现有任务、取消和 RegisterExecution 调度逻辑。最多注册 62 个 socket，超出返回 ResourceExhausted；`native_handle()` 返回 nullptr，不支持 IOCP 原生完成项接入。需要 MsQuic Windows 原生完成模型时仍使用 IOCP。此后端保持 ET 使用契约，读到 WOULDBLOCK、写阻塞后等待 writable；不用毫秒取整或忙等换取基准成绩。

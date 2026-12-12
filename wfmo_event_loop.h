@@ -31,10 +31,13 @@ class WfmoEventLoop final : public EventLoop {
 
  private:
   friend base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
-      EventLoopType, const Clock&);
-  base::Status Initialize();
+      EventLoopType,
+      const Clock&);
+  base::Status Initialize() override;
+  void Uninitialize() noexcept override;
   base::Status Wait(Timestamp deadline) override;
-  base::Status AddSocketWatch(SocketFd fd, uint64_t id,
+  base::Status AddSocketWatch(SocketFd fd,
+                              uint64_t id,
                               SocketEventMask events) override;
   base::Status RemoveSocketWatch(SocketFd fd, uint64_t id) override;
   // Rebuild only after registration changes. Successful socket dispatch rotates

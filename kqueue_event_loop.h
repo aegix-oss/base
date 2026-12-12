@@ -45,7 +45,8 @@ class KqueueEventLoop final : public EventLoop {
   explicit KqueueEventLoop(const Clock& clock);
 
  private:
-  base::Status Initialize();
+  base::Status Initialize() override;
+  void Uninitialize() noexcept override;
   // Recompute relative time after EINTR; dispatch native callbacks before
   // returning to EventLoop's shared socket/timer processing phases.
   base::Status Wait(Timestamp deadline) override;

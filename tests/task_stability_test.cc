@@ -130,7 +130,7 @@ void StopAfterProgress() {
 }
 
 void FullyDueSnapshot() {
-  base::internal::TaskScheduler scheduler(*base::Clock::Get());
+  TestTaskScheduler scheduler(*base::Clock::Get());
   std::vector<std::shared_ptr<base::internal::ScheduledTask>> tasks;
   std::vector<base::internal::ReadyTask> ready;
   std::vector<int> actual, expected;
@@ -184,7 +184,7 @@ void FullyDueSnapshot() {
 }
 
 void OwnerAndProducerOrdering() {
-  base::internal::TaskScheduler scheduler(*base::Clock::Get());
+  TestTaskScheduler scheduler(*base::Clock::Get());
   std::vector<int> actual, expected;
   std::vector<std::shared_ptr<base::internal::ScheduledTask>> tasks;
   std::vector<base::internal::ReadyTask> ready;
@@ -261,7 +261,7 @@ void OwnerAndProducerOrdering() {
 }
 
 void SubmissionDeadlineHandoff() {
-  base::internal::TaskScheduler scheduler(*base::Clock::Get());
+  TestTaskScheduler scheduler(*base::Clock::Get());
   std::vector<base::internal::ReadyTask> ready;
   int ordinary = 0, delayed = 0;
   for (int iteration = 0; iteration < 64; ++iteration) {
@@ -306,7 +306,7 @@ void SubmissionDeadlineHandoff() {
 }
 
 void ConcurrentSubmissionOrderWithTimer() {
-  base::internal::TaskScheduler scheduler(*base::Clock::Get());
+  TestTaskScheduler scheduler(*base::Clock::Get());
   constexpr int per_source = 10000;
   constexpr int total = 3 * per_source;
   std::vector<std::shared_ptr<base::internal::ScheduledTask>> tasks(total);
@@ -355,7 +355,7 @@ void ConcurrentSubmissionOrderWithTimer() {
 }
 
 void EqualDeadlines() {
-  base::internal::TaskScheduler scheduler(*base::Clock::Get());
+  TestTaskScheduler scheduler(*base::Clock::Get());
   std::vector<int> actual, expected;
   std::vector<std::shared_ptr<base::internal::ScheduledTask>> tasks;
   const auto deadline =

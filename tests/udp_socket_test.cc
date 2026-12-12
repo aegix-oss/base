@@ -92,7 +92,7 @@ void CallbackRoundTrip(int family) {
     receiver->Close();
     sender->Close();
   };
-  executor.Post([&] {
+  executor.Run([&] {
     sender = Open(executor, family);
     receiver = Open(executor, family);
     REQUIRE(sender->capabilities().send_buffer_size > 0);
@@ -116,7 +116,6 @@ void CallbackRoundTrip(int family) {
         [](base::Status completion_status) { REQUIRE_OK(completion_status); }));
     send_next();
   });
-  executor.Start(true);
   REQUIRE(sent == 1000 && received == 1000 && closed == 2);
 }
 
@@ -125,7 +124,7 @@ void ClosePendingAndBackpressure() {
   std::unique_ptr<base::UdpSocket> socket;
   size_t completed = 0;
   bool closed = false;
-  executor.Post([&] {
+  executor.Run([&] {
     base::SocketOptions options;
     options.max_pending_send_batches = 2;
     auto opened = base::UdpSocket::Open(executor, options);
@@ -158,7 +157,6 @@ void ClosePendingAndBackpressure() {
     REQUIRE(base::IsFailedPrecondition(socket->Send(
         packet, [](base::DatagramSendResult) { REQUIRE(false); })));
   });
-  executor.Start(true);
   REQUIRE(closed);
 }
 
@@ -194,7 +192,7 @@ void CallbackExceptionDrains() {
   base::Executor executor;
   std::unique_ptr<base::UdpSocket> socket;
   bool closed = false;
-  executor.Post([&] {
+  executor.Run([&] {
     socket = Open(executor, AF_INET);
     REQUIRE_OK(socket->WaitClosed([&](base::Status result) {
       REQUIRE(base::IsInternal(result));
@@ -209,7 +207,6 @@ void CallbackExceptionDrains() {
     REQUIRE_OK(socket->Send({{}, *socket->LocalAddress()},
                             [](base::DatagramSendResult) {}));
   });
-  executor.Start(true);
   REQUIRE(closed);
 }
 
@@ -226,7 +223,7 @@ void AddressAndOptions() {
   REQUIRE(!base::SocketAddress::FromNative(nullptr, 0).ok());
   base::Executor executor;
   REQUIRE(!base::UdpSocket::Open(executor).ok());
-  executor.Post([&] {
+  executor.Run([&] {
     base::SocketOptions options;
     options.receive_budget = 0;
     REQUIRE(base::IsInvalidArgument(
@@ -258,7 +255,6 @@ void AddressAndOptions() {
       pointer->Close();
     }
   });
-  executor.Start(true);
 }
 
 void BatchResults() {
@@ -281,7 +277,7 @@ void BatchResults() {
     }));
     socket->Close();
   };
-  executor.Post([&] {
+  executor.Run([&] {
     socket = Open(executor, AF_INET);
     REQUIRE_OK(socket->StartReceive(
         [&](base::ReceiveBatch batch) {
@@ -318,7 +314,6 @@ void BatchResults() {
       finish();
     }));
   });
-  executor.Start(true);
   REQUIRE(completed && empty_completed && received == 2);
 }
 
@@ -346,7 +341,7 @@ void BatchOffloadAndFallback(bool metadata = false, int family = AF_INET) {
     }));
     socket->Close();
   };
-  executor.Post([&] {
+  executor.Run([&] {
     base::SocketOptions options;
     options.address_family = family;
     options.send_segmentation =
@@ -406,7 +401,6 @@ void BatchOffloadAndFallback(bool metadata = false, int family = AF_INET) {
       finish();
     }));
   });
-  executor.Start(true);
   REQUIRE(received == bytes.size() && sent);
 }
 
@@ -480,7 +474,7 @@ void SingleSendDescriptorsAndReuse() {
     }));
     socket->Close();
   };
-  executor.Post([&] {
+  executor.Run([&] {
     socket = Open(executor, AF_INET);
     REQUIRE_OK(socket->StartReceive(
         [&](base::ReceiveBatch batch) {
@@ -494,7 +488,6 @@ void SingleSendDescriptorsAndReuse() {
         [](base::Status result) { REQUIRE_OK(result); }));
     send();
   });
-  executor.Start(true);
   REQUIRE(iteration == 180);
 }
 
@@ -515,7 +508,7 @@ void ReceiveBudgetDrainsBurst() {
     }));
     socket->Close();
   };
-  executor.Post([&] {
+  executor.Run([&] {
     base::SocketOptions options;
     options.receive_budget = 1;
     auto opened = base::UdpSocket::Open(executor, options);
@@ -545,7 +538,6 @@ void ReceiveBudgetDrainsBurst() {
                               }));
     }
   });
-  executor.Start(true);
   REQUIRE(sent == bytes.size() && received == bytes.size());
 }
 
@@ -576,7 +568,7 @@ void ReceiveSlots(int family, size_t batch_size) {
     }));
     socket->Close();
   };
-  executor.Post([&] {
+  executor.Run([&] {
     base::SocketOptions options;
     options.address_family = family;
     options.receive_budget = 1;
@@ -640,7 +632,6 @@ void ReceiveSlots(int family, size_t batch_size) {
                               }));
     }
   });
-  executor.Start(true);
   REQUIRE(received == bytes.size());
 }
 
@@ -660,7 +651,7 @@ void ReceiveMetadata(int family) {
     }));
     socket->Close();
   };
-  executor.Post([&] {
+  executor.Run([&] {
     base::SocketOptions options;
     options.address_family = family;
     options.receive_tos = base::SocketFeature::kAuto;
@@ -701,7 +692,6 @@ void ReceiveMetadata(int family) {
       finish();
     }));
   });
-  executor.Start(true);
   REQUIRE(received);
 }
 
@@ -709,7 +699,7 @@ void ReceiveMetadata(int family) {
 void CoroutineReceiveSlots() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     base::SocketOptions options;
     options.max_receive_packet_size = 1472;
     auto opened = base::UdpSocket::Open(executor, options);
@@ -756,7 +746,6 @@ void CoroutineReceiveSlots() {
     });
     executor.Stop();
   });
-  executor.Start(true);
   REQUIRE(done);
 }
 
@@ -765,7 +754,7 @@ void CoroutineOperations() {
   bool done = false;
   size_t completed = 0, observed_at = 0;
   bool serviced = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     base::SocketOptions options;
     options.receive_budget = 2;
     auto opened = base::UdpSocket::Open(executor, options);
@@ -823,14 +812,13 @@ void CoroutineOperations() {
     done = true;
     executor.Stop();
   });
-  executor.Start(true);
   REQUIRE(done);
 }
 
 void CancellationClosesSocket() {
   base::Executor executor;
   bool cleaned = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     co_await coro::anyOf(
         [&]() -> coro::Task<void> {
           auto socket = Open(executor, AF_INET);
@@ -846,14 +834,13 @@ void CancellationClosesSocket() {
     REQUIRE(cleaned);
     executor.Stop();
   });
-  executor.Start(true);
   REQUIRE(cleaned);
 }
 
 void ExecutorShutdownDrains() {
   base::Executor executor;
   bool cleaned = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto socket = Open(executor, AF_INET);
     executor.event_loop()
         .PostDelayedTask([&] { executor.Shutdown(); },
@@ -868,14 +855,13 @@ void ExecutorShutdownDrains() {
       cleaned = true;
     });
   });
-  executor.Start(true);
   REQUIRE(cleaned);
 }
 
 void MixedOperations() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> coro::Task<void> {
+  executor.Run([&]() -> coro::Task<void> {
     auto socket = Open(executor, AF_INET);
     co_await coro::try_([&]() -> coro::Task<void> {
       bool received = false;
@@ -903,7 +889,6 @@ void MixedOperations() {
     });
     executor.Stop();
   });
-  executor.Start(true);
   REQUIRE(done);
 }
 #endif

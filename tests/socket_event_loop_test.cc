@@ -126,16 +126,19 @@ void TestDatagramsAndLifetime() {
       loop->RegisterSocket(receiver.fd, kRead, &listener)));
   REQUIRE(base::IsFailedPrecondition(loop->RearmSocket(receiver.fd, kRead)));
   RunUntil(*loop, [&] { return listener.writes > 0; });
-  for (int burst = 1; burst <= 2; ++burst) {
-    SendDatagram(sender, address);
-    SendDatagram(sender, address);
-    RunUntil(*loop, [&] { return received == burst * 2; });
-  }
+  // Check idle edge-triggered behavior before generating any I/O. Incoming UDP
+  // data may queue another native notification containing writable readiness,
+  // even if the listener drained the data in the preceding callback.
   const int writes = listener.writes;
   for (int i = 0; i < 4; ++i) {
     REQUIRE_OK(loop->RunOnce(base::TimeDelta::FromMilliseconds(2)));
   }
   REQUIRE(listener.writes == writes);
+  for (int burst = 1; burst <= 2; ++burst) {
+    SendDatagram(sender, address);
+    SendDatagram(sender, address);
+    RunUntil(*loop, [&] { return received == burst * 2; });
+  }
   REQUIRE_OK(loop->UnregisterSocket(receiver.fd));
   REQUIRE(base::IsNotFound(loop->UnregisterSocket(receiver.fd)));
 
@@ -373,8 +376,9 @@ void TestWritableReenable() {
 // production backend. All three current OS backends use persistent interests.
 class LevelLoop : public base::EventLoop {
  public:
-  LevelLoop() : EventLoop(*base::Clock::Get()) {}
-  ~LevelLoop() override { CloseSockets(); }
+  LevelLoop() : EventLoop(*base::Clock::Get()) { REQUIRE_OK(Bind()); }
+
+  ~LevelLoop() override { REQUIRE_OK(Close()); }
   bool SupportsEdgeTriggered() const override { return false; }
   void WakeUp() override { ++wakes; }
   base::NativeHandle native_handle() const override { return {}; }

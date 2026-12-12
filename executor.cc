@@ -22,6 +22,11 @@ class CurrentExecutorGuard {
 
 Executor::Executor(std::string thread_name)
     : thread_name_(std::move(thread_name)) {
+  auto created = CreateEventLoop();
+  if (!created.ok()) {
+    throw std::runtime_error(created.status().ToString());
+  }
+  loop_ = std::move(*created);
   LOGI("Executor '{}' ({}) constructed", thread_name_,
        static_cast<const void*>(this));
 }
@@ -48,60 +53,51 @@ void Executor::CheckDispatch(bool accepted) {
   }
 }
 
-void Executor::CheckAcceptingLocked() const {
-  if (drain_requested_ || shutdown_requested_ || finished_) {
-    throw std::logic_error("Executor is not accepting work");
+void Executor::Start() {
+  LOGI("Executor '{}' ({}) Start requested", thread_name_,
+       static_cast<const void*>(this));
+  std::unique_lock lock(mutex_);
+  if (started_ || stop_requested_.load(std::memory_order_acquire)) {
+    throw std::logic_error("Executor cannot be started again");
   }
-}
-
-void Executor::PostPendingLocked(std::packaged_task<void()>& pending) {
-  auto result = pending.get_future();
-  CheckDispatch(loop_->PostExecutorTask(
-      [task = std::move(pending), result = std::move(result)]() mutable {
-        task();
-        result.get();  // Preserve Post's exception propagation to the driver.
-      },
-      &run_callbacks_));
-}
-
-void Executor::Start(bool current_thread) {
-  LOGI("Executor '{}' ({}) Start requested: current_thread={}", thread_name_,
-       static_cast<const void*>(this), current_thread);
-  {
-    std::unique_lock lock(mutex_);
-    if (started_ || shutdown_requested_) {
-      throw std::logic_error("Executor cannot be started again");
-    }
-    started_ = true;
-    if (!current_thread) {
-      try {
-        worker_ = std::thread([this] { (void)Run(); });
-      } catch (...) {
-        started_ = false;
-        throw;
-      }
-      changed_.wait(lock, [this] { return ready_; });
-      auto failure = startup_failure_;
-      lock.unlock();
-      if (failure) {
-        worker_.join();
-        std::rethrow_exception(failure);
-      }
-      return;
-    }
+  started_ = true;
+  try {
+    worker_ = std::thread([this] { (void)Drive(); });
+  } catch (...) {
+    started_ = false;
+    throw;
   }
-  if (auto failure = Run()) {
+  changed_.wait(lock, [this] { return ready_; });
+  auto failure = startup_failure_;
+  lock.unlock();
+  if (failure) {
+    worker_.join();
     std::rethrow_exception(failure);
   }
 }
 
-std::exception_ptr Executor::Run() {
+void Executor::RunCurrent(void (*entry)(void*), void* context) {
+  LOGI("Executor '{}' ({}) Run requested", thread_name_,
+       static_cast<const void*>(this));
+  {
+    std::lock_guard lock(mutex_);
+    if (started_ || stop_requested_.load(std::memory_order_acquire)) {
+      throw std::logic_error("Executor cannot be started again");
+    }
+    started_ = true;
+  }
+  if (auto failure = Drive(entry, context)) {
+    std::rethrow_exception(failure);
+  }
+}
+
+std::exception_ptr Executor::Drive(void (*entry)(void*), void* context) {
   CurrentExecutorGuard current(current_, this);
   {
     std::lock_guard lock(mutex_);
     owner_ = std::this_thread::get_id();
   }
-  std::unique_ptr<EventLoop> owned_loop;
+  auto* owned_loop = loop_.get();
 #if BASE_ENABLE_COROUTINES
   std::unique_ptr<coro::SpawnScope> owned_spawn_scope;
 #endif
@@ -115,25 +111,25 @@ std::exception_ptr Executor::Run() {
              static_cast<const void*>(this));
       }
     }
-    auto created = CreateEventLoop();
-    if (!created.ok()) {
-      throw std::runtime_error(created.status().ToString());
+    auto bound = owned_loop->Bind();
+    if (!bound.ok()) {
+      throw std::runtime_error(bound.ToString());
     }
-    owned_loop = std::move(*created);
 #if BASE_ENABLE_COROUTINES
     owned_spawn_scope = std::make_unique<coro::SpawnScope>(*owned_loop);
     spawn_scope_ = owned_spawn_scope.get();
 #endif
+    if (entry) {
+      auto task = owned_loop->PostTask([entry, context] { entry(context); });
+      if (!task.IsValid()) {
+        throw std::logic_error("Executor EventLoop rejected Run entry");
+      }
+      task.Detach();
+    }
     {
       std::lock_guard lock(mutex_);
-      loop_ = owned_loop.get();
-      if (!shutdown_requested_) {
-        for (auto& operation : before_start_) {
-          PostPendingLocked(operation);
-        }
-        before_start_.clear();
-      }
-      running_.store(true, std::memory_order_release);
+      running_.store(!stop_requested_.load(std::memory_order_acquire),
+                     std::memory_order_release);
       ready_ = true;
       changed_.notify_all();
     }
@@ -158,8 +154,9 @@ std::exception_ptr Executor::Run() {
         )
           break;
         if (drain_requested_ && !stop_fence_scheduled_) {
-          // All Executor submissions precede this fence: Stop closes admission
-          // under the same mutex used to submit directly to EventLoop.
+          // The caller stopped producers and completed their submissions before
+          // Stop. Owner posts from the preceding turn are complete too, so all
+          // accepted ordinary tasks precede this fence.
           auto fence =
               owned_loop->PostTask([this] { stop_fence_reached_ = true; });
           if (!fence.IsValid()) {
@@ -188,7 +185,11 @@ std::exception_ptr Executor::Run() {
   // hold mutex_ while calling corral: cancellation may finish synchronously.
   {
     std::lock_guard lock(mutex_);
+    running_.store(false, std::memory_order_release);
     drain_requested_ = true;
+    // Prevent later lifecycle calls from waking resources during Close. The
+    // mutex also waits for any earlier lifecycle wake call to finish.
+    shutdown_requested_ = true;
     stop_requested_.store(true, std::memory_order_release);
   }
   run_callbacks_ = false;
@@ -214,24 +215,18 @@ std::exception_ptr Executor::Run() {
     owned_spawn_scope.reset();
   }
 #endif
-  running_.store(false, std::memory_order_release);
-  std::vector<std::packaged_task<void()>> cancelled;
-  {
-    std::lock_guard lock(mutex_);
-    drain_requested_ = true;
-    before_start_.swap(cancelled);
-  }
   // User captures and native resources are released on the loop thread, with
   // no Executor mutex held. Their destructors may reenter lifecycle methods.
-  cancelled.clear();
-  if (owned_loop) {
-    owned_loop->StopAcceptingTasks();
+  try {
+    auto closed = owned_loop->Close();
+    if (!closed.ok() && !failure) {
+      failure = std::make_exception_ptr(std::runtime_error(closed.ToString()));
+    }
+  } catch (...) {
+    if (!failure) {
+      failure = std::current_exception();
+    }
   }
-  {
-    std::lock_guard lock(mutex_);
-    loop_ = nullptr;
-  }
-  owned_loop.reset();
   LOGI("Executor '{}' ({}) EventLoop exited: failed={}", thread_name_,
        static_cast<const void*>(this), static_cast<bool>(failure));
   {
@@ -255,8 +250,9 @@ void Executor::Stop() {
       return;
     }
     drain_requested_ = true;
+    running_.store(false, std::memory_order_release);
     stop_requested_.store(true, std::memory_order_release);
-    if (loop_) {
+    if (loop_->IsBound()) {
       loop_->WakeUp();
     }
   }
@@ -265,18 +261,15 @@ void Executor::Stop() {
 }
 
 void Executor::Shutdown() {
-  std::vector<std::packaged_task<void()>> cancelled;
   {
     std::lock_guard lock(mutex_);
     if (shutdown_requested_ || finished_) {
       return;
     }
     shutdown_requested_ = true;
+    running_.store(false, std::memory_order_release);
     stop_requested_.store(true, std::memory_order_release);
-    if (!started_) {
-      before_start_.swap(cancelled);
-    }
-    if (loop_) {
+    if (loop_->IsBound()) {
       loop_->WakeUp();
     }
   }
@@ -310,13 +303,9 @@ void Executor::Join() {
 }
 
 EventLoop& Executor::event_loop() {
-  // CurrentExecutorGuard proves this is the owner. Only Run writes loop_,
-  // so this thread can read it directly; foreign/nested access uses the lock.
-  if (Current() == this && loop_) {
-    return *loop_;
-  }
-  std::lock_guard lock(mutex_);
-  if (!loop_ || owner_ != std::this_thread::get_id()) {
+  // The pointer is stable, but access still requires the bound owner (including
+  // cleanup before Close finishes). Construction alone does not grant access.
+  if (!loop_->IsOnLoopThread()) {
     throw std::logic_error(
         "Executor EventLoop access requires its owner thread");
   }
@@ -324,15 +313,9 @@ EventLoop& Executor::event_loop() {
 }
 
 bool Executor::IsCurrent() const {
-  auto* current = Current();
-  if (!current) {
-    return false;
-  }
-  if (current == this) {
-    return loop_ != nullptr;
-  }
-  std::lock_guard lock(mutex_);
-  return loop_ && owner_ == std::this_thread::get_id();
+  // Ordinary external callers need no further checks. A nested Executor may
+  // temporarily replace Current(), so compare the stable loop ownership too.
+  return Current() && loop_->IsOnLoopThread();
 }
 
 }  // namespace base

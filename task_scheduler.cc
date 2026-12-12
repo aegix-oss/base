@@ -8,14 +8,27 @@
 
 namespace base {
 namespace internal {
-TaskScheduler::TaskScheduler(const Clock& clock)
-    : clock_(clock), lifetime_(std::make_shared<SchedulerLifetime>()) {
-  lifetime_->owner = std::this_thread::get_id();
-  lifetime_->scheduler.store(this);
-}
+TaskScheduler::TaskScheduler(const Clock& clock) : clock_(clock) {}
 
 TaskScheduler::~TaskScheduler() {
+  BASE_CHECK(!bound_.load(std::memory_order_relaxed) || closed_);
+}
+
+void TaskScheduler::Bind() {
+  BASE_CHECK(!bound_.load(std::memory_order_relaxed));
+  lifetime_ = std::make_shared<SchedulerLifetime>();
+  lifetime_->owner = std::this_thread::get_id();
+  lifetime_->scheduler.store(this);
+  bound_.store(true, std::memory_order_release);
+  accepting_.store(true, std::memory_order_release);
+}
+
+void TaskScheduler::Close() {
   CheckOwner();
+  if (closed_) {
+    return;
+  }
+  closed_ = true;
   accepting_.store(false);
   // Surviving handles must stop calling into this scheduler before clearing
   // captures, whose destructors may themselves release other task handles.
@@ -35,6 +48,8 @@ TaskScheduler::~TaskScheduler() {
   cancel_all(owner_task_batch_);
   cancel_all(submitted_task_batch_);
   cancel_all(submitted_delayed_tasks_);
+  cancel_all(incoming_delayed_tasks_);
+  cancel_all(deferred_);
   for (auto& task : heap_) {
     task->heap_index = SIZE_MAX;
     task->pending.store(false, std::memory_order_release);
@@ -42,6 +57,14 @@ TaskScheduler::~TaskScheduler() {
       task->ClearCallback();
     }
   }
+  owner_tasks_.clear();
+  submitted_tasks_.clear();
+  owner_task_batch_.clear();
+  submitted_task_batch_.clear();
+  submitted_delayed_tasks_.clear();
+  incoming_delayed_tasks_.clear();
+  deferred_.clear();
+  heap_.clear();
 }
 
 void TaskScheduler::SetDeadline(const std::shared_ptr<ScheduledTask>& task,

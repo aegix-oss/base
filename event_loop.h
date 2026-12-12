@@ -1,6 +1,7 @@
 #ifndef BASE_EVENT_LOOP_H_
 #define BASE_EVENT_LOOP_H_
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -15,7 +16,6 @@
 #include "base/task.h"
 #include "base/task_scheduler.h"
 #include "base/timer.h"
-
 
 namespace base {
 #if defined(_WIN32)
@@ -53,11 +53,11 @@ class SocketEventListener {
 };
 
 // Common task, timer, execution and socket dispatch policy for all backends.
-// The constructing thread is the owner. Except for task posting, WakeUp and
-// explicitly documented read-only operations, drive and mutate the loop only
-// on that thread. The supplied Clock must outlive the loop and keep its clock
-// domain unchanged. Stop/join external producers before destroying the loop;
-// a thread-safe post does not make concurrent loop destruction safe.
+// Construction does not bind a thread. Bind on the intended owner before using
+// the loop; only task posting, WakeUp and documented observations may then run
+// elsewhere. Stop/join producers and finish I/O/coroutine shutdown before Close
+// on the owner. An unbound or closed object may be destroyed on any thread,
+// after all concurrent access has ended. The supplied Clock must outlive it.
 class EventLoop {
  private:
   struct SocketRegistration;
@@ -69,6 +69,24 @@ class EventLoop {
   virtual ~EventLoop();
   EventLoop(const EventLoop&) = delete;
   EventLoop& operator=(const EventLoop&) = delete;
+
+  // Bind once to the calling thread and initialize the native backend. Tasks
+  // are rejected until this succeeds. Failure cleans partial initialization
+  // and permanently closes the object; exceptions also leave it destructible.
+  Status Bind();
+
+  // Owner only after Bind, outside RunOnce. Stop/join producers and finish
+  // borrowed native I/O and coroutine cleanup first: this does not drive them
+  // or own external Socket/Timer objects. Invalidates task handles, releases
+  // owned callbacks and native resources. Idempotent once closed; an unbound
+  // object may also be closed without binding. Destruction itself runs no work.
+  Status Close();
+
+  // Thread-safe observation, not protection against concurrent
+  // Close/destruction.
+  bool IsBound() const noexcept {
+    return state_.load(std::memory_order_acquire) == State::kBound;
+  }
 
   // Thread-safe, asynchronous, one-shot submission. An empty callback or a
   // stopped loop returns an invalid handle. The handle cancels on destruction:
@@ -102,6 +120,10 @@ class EventLoop {
                                            base::TimeDelta delay) {
     if (internal::IsEmptyCallback(callback)) {
       return RejectEmptyTask();
+    }
+    if (!IsBound()) {
+      internal::DiscardCallback(std::forward<Callback>(callback));
+      return {};
     }
     return FinishPost(scheduler_.Post(std::forward<Callback>(callback), delay));
   }
@@ -190,10 +212,10 @@ class EventLoop {
   // handoff. There is no fixed ordinary-task count limit within a snapshot.
   // max_wait bounds the native wait deadline, not total callback execution
   // time. Nested calls and negative waits are rejected. Callbacks must not
-  // throw or destroy the loop; they run synchronously on the creating thread.
+  // throw or destroy the loop; they run synchronously on the bound thread.
   base::Status RunOnce(base::TimeDelta max_wait = base::TimeDelta::Infinite());
-  // Thread-safe, coalesced notification. Waking does not itself run any task;
-  // the owner must continue calling RunOnce to observe newly submitted work.
+  // Thread-safe while bound; no-op before Bind/after Close. Calls must finish
+  // before Close begins. Waking does not run tasks; the owner drives RunOnce.
   virtual void WakeUp() = 0;
   // Borrowed OS loop handle. Adapters must not close it or add a second
   // consumer. A readiness backend with no single native queue returns an
@@ -209,6 +231,17 @@ class EventLoop {
   void StopAcceptingTasks();
 
  protected:
+  // Called by Bind after scheduler ownership is established, before admission.
+  // A task-only custom backend may use these default no-op implementations.
+  virtual Status Initialize();
+
+  // Called once by Close (also on partial initialization failure). The native
+  // queue must outlive any contexts it can still reference during teardown.
+  virtual void Uninitialize() noexcept;
+
+  // Derived destructors check this before their members start being destroyed.
+  void CheckClosed() const;
+
   // Block/poll until an absolute loop-clock deadline or native activity. Zero
   // means poll, infinity means no deadline. Native callbacks are dispatched
   // here; socket listeners are deferred to the common dispatch phase.
@@ -227,7 +260,7 @@ class EventLoop {
   // Owner-only ingress from a native watch; stale IDs and unarmed bits are
   // filtered before readiness is merged into the pending notification queue.
   void NotifySocketEvent(SocketFd fd, uint64_t id, SocketEventMask events);
-  // Derived destructors call this while their OS resources still exist.
+  // Close removes watches while backend resources still exist.
   void CloseSockets();
   // Snapshot registration ownership while invoking hooks, then return the
   // earliest wait hint among registrations that are still active.
@@ -245,6 +278,10 @@ class EventLoop {
   // continues to service coroutine cancellation/I/O completion callbacks.
   template <class Callback>
   bool PostExecutorTask(Callback&& callback, const bool* run_allowed) {
+    if (!IsBound()) {
+      internal::DiscardCallback(std::forward<Callback>(callback));
+      return false;
+    }
     if (!scheduler_.PostDetached(std::forward<Callback>(callback),
                                  run_allowed)) {
       return false;
@@ -309,6 +346,8 @@ class EventLoop {
   std::vector<SocketNotification> socket_batch_;
 
  private:
+  enum class State { kUnbound, kBinding, kBound, kClosing, kClosed };
+  std::atomic<State> state_{State::kUnbound};
   const Clock& clock_;
   internal::TaskScheduler scheduler_;
   std::vector<internal::ReadyTask> ready_;
@@ -317,8 +356,9 @@ class EventLoop {
   bool running_ = false;
 };
 
-// Construct and initialize the host platform event loop on its owner thread.
-// Partial initialization failures clean up through the derived destructor.
+// Construct an unbound host loop on any thread. Call Bind on its future owner;
+// backend initialization errors are returned there. Clock must outlive the
+// loop.
 base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
     const Clock& clock = *Clock::Get());
 #if defined(_WIN32)

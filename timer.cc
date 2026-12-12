@@ -22,10 +22,10 @@ base::Status Timer::SetDeadline(Timestamp deadline) {
   }
   auto* scheduler = task_->lifetime->scheduler.load(std::memory_order_acquire);
   if (!scheduler) {
-    return base::FailedPreconditionError("event loop destroyed");
+    return base::FailedPreconditionError("event loop closed");
   }
   // Existing timers can still be scheduled after StopAcceptingTasks to support
-  // draining; only scheduler destruction makes this handle unusable.
+  // draining; terminal scheduler Close makes this handle unusable.
   scheduler->SetDeadline(task_, deadline);
 #if BASE_ENABLE_COROUTINES
   if (wait_context_) {

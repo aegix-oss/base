@@ -57,15 +57,37 @@ inline TestEventLoop& NativeLoop(base::EventLoop& loop) {
     }                                 \
   } while (false)
 
-inline std::unique_ptr<base::EventLoop> NewLoop() {
+// Existing owner-thread tests close explicitly through this deleter. Lifecycle
+// tests use the raw factory to exercise binding/closing on different threads.
+struct TestLoopDeleter {
+  void operator()(base::EventLoop* loop) const {
+    REQUIRE_OK(loop->Close());
+    delete loop;
+  }
+};
+
+using TestLoopPtr = std::unique_ptr<base::EventLoop, TestLoopDeleter>;
+
+inline TestLoopPtr NewLoop() {
 #if defined(BASE_TEST_WFMO)
   auto result = base::CreateEventLoop(base::EventLoopType::kWfmo);
 #else
   auto result = base::CreateEventLoop();
 #endif
   REQUIRE(result.ok());
-  return std::move(*result);
+  REQUIRE_OK((*result)->Bind());
+  return TestLoopPtr(result->release());
 }
+
+// Direct scheduler policy tests still run entirely on their constructing thread.
+class TestTaskScheduler : public base::internal::TaskScheduler {
+ public:
+  explicit TestTaskScheduler(const base::Clock& clock) : TaskScheduler(clock) {
+    Bind();
+  }
+
+  ~TestTaskScheduler() { Close(); }
+};
 
 template <typename Predicate>
 void RunUntil(base::EventLoop& loop, Predicate done) {

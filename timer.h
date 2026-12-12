@@ -19,7 +19,7 @@ class EventLoop;
 // Owner-thread-only, reusable, one-shot timer. Not automatically periodic.
 // SetDeadline reuses the same scheduling node. In callback mode, the callback
 // may rearm or destroy its Timer. A Timer may outlive the loop but cannot
-// schedule after loop destruction; active coroutine waits must finish first.
+// schedule after loop Close; active coroutine waits must finish before Close.
 // It never owns or extends the lifetime of its EventLoop.
 class Timer {
  public:
@@ -39,7 +39,7 @@ class Timer {
   // for reuse and does not abort a callback that has already started executing.
   // Coroutine mode completes a pending wait with Cancelled, without reentrancy.
   void Cancel();
-  // False before initial SetDeadline, after Cancel/firing, or after loop death.
+  // False before initial SetDeadline, after Cancel/firing, or after loop Close.
   // The scheduler clears the pending flag before invoking the callback.
   bool IsSet() const;
   // Returns Zero when unset; otherwise the scheduled absolute deadline.

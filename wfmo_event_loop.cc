@@ -20,8 +20,10 @@ base::Status WindowsError(const char* operation, DWORD error = GetLastError()) {
 WfmoEventLoop::WfmoEventLoop(const Clock& clock) : EventLoop(clock) {}
 
 WfmoEventLoop::~WfmoEventLoop() {
-  StopAcceptingTasks();
-  CloseSockets();
+  CheckClosed();
+}
+
+void WfmoEventLoop::Uninitialize() noexcept {
   if (timer_) {
     if (!CancelWaitableTimer(timer_)) {
       (void)WindowsError("CancelWaitableTimer(destructor)");
@@ -35,6 +37,9 @@ WfmoEventLoop::~WfmoEventLoop() {
       (void)WindowsError("CloseHandle(wake)");
     }
   }
+  timer_ = nullptr;
+  wake_ = nullptr;
+  socket_watches_.clear();
 }
 
 NativeHandle WfmoEventLoop::native_handle() const {
@@ -46,6 +51,9 @@ const char* WfmoEventLoop::wait_mechanism() const {
 }
 
 void WfmoEventLoop::WakeUp() {
+  if (!IsBound()) {
+    return;
+  }
   if (wake_pending_.load(std::memory_order_acquire) ||
       wake_pending_.exchange(true, std::memory_order_acq_rel)) {
     return;

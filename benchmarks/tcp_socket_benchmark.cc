@@ -144,7 +144,7 @@ struct Transfer {
 
   void Callback() {
     size_t connected = 0;
-    executor.Post([&] {
+    executor.Run([&] {
       Prepare();
       BASE_CHECK(listener
                      ->Accept([&](base::TcpSocket::AcceptResult result) {
@@ -161,12 +161,11 @@ struct Transfer {
                                })
                      .ok());
     });
-    executor.Start(true);
   }
 
 #if BASE_ENABLE_COROUTINES
   void Coroutine(size_t paired_rounds = 0) {
-    executor.Spawn([&]() -> coro::Task<void> {
+    executor.Run([&]() -> coro::Task<void> {
       Prepare();
       co_await coro::try_([&]() -> coro::Task<void> {
         co_await coro::allOf(
@@ -218,7 +217,6 @@ struct Transfer {
       });
       executor.Stop();
     });
-    executor.Start(true);
   }
 #endif
 

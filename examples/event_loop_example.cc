@@ -118,6 +118,8 @@ int main(int argc, char** argv) {
   auto created = base::CreateEventLoop();
   Check(created.ok(), "CreateEventLoop");
   auto loop = std::move(*created);
+  Check(loop->Bind().ok(), "Bind");
+  {
   Endpoint client(*loop), server(*loop);
   client.peer = server.socket.address;
   server.peer = client.socket.address;
@@ -181,4 +183,6 @@ int main(int argc, char** argv) {
   rtt.Print("rtt");
   late.Print("delayed_late");
   std::cout << '\n';
+  }  // Destroy endpoints and timer on the owner before closing the loop.
+  Check(loop->Close().ok(), "Close");
 }

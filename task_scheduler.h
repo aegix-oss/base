@@ -32,11 +32,20 @@ namespace internal {
 // snapshot via RunTasksAfterWait while retaining the original timer cutoff.
 class TaskScheduler {
  public:
-  // Bind ownership to the constructing thread; clock must outlive this object.
+  // Construct unbound and rejecting submissions; clock must outlive this
+  // object.
   explicit TaskScheduler(const Clock& clock);
-  // Owner only, with producers already stopped. Invalidate the lifetime link
-  // before releasing pending work so surviving handles cannot reenter teardown.
+  // May run on any thread after Close, or if Bind was never called.
   ~TaskScheduler();
+
+  // Called once on the owner before publication. Creates the lifetime/cache on
+  // that thread, so constructing the containing EventLoop elsewhere is safe.
+  void Bind();
+
+  // Owner only, after producers and task dispatch have stopped. Invalidate the
+  // lifetime link before destroying captures; surviving handles become inert.
+  void Close();
+
   // Publish a one-shot task or return null if empty/stopped. Nonpositive delays
   // enter ordinary queues; positive delays share the reusable-timer heap.
   // Store a decayed concrete callable together with its node. The shared_ptr
@@ -119,7 +128,8 @@ class TaskScheduler {
   // true.
   bool accepting() const { return accepting_.load(std::memory_order_acquire); }
   bool IsOwner() const {
-    return std::this_thread::get_id() == lifetime_->owner;
+    return bound_.load(std::memory_order_acquire) &&
+           std::this_thread::get_id() == lifetime_->owner;
   }
   void CheckOwner() const;
 
@@ -180,7 +190,11 @@ class TaskScheduler {
 
   const Clock& clock_;
   std::shared_ptr<SchedulerLifetime> lifetime_;
-  std::atomic<bool> accepting_{true};
+  // Published once by Bind; lifetime_ and its owner remain stable until object
+  // destruction. Close invalidates the scheduler link, not the owner metadata.
+  std::atomic<bool> bound_{false};
+  std::atomic<bool> accepting_{false};
+  bool closed_ = false;
   // Keep sequence writes off the acceptance/owner metadata cache line.
   alignas(64) std::atomic<uint64_t> next_sequence_{1};
   // The lock protects cross-thread publication and BeginTurn/Stop handoff.

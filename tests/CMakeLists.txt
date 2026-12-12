@@ -22,8 +22,10 @@ foreach(name IN ITEMS
     move_only_callback
     status
     event_loop
+    event_loop_lifecycle
     execution
     executor
+    executor_stability
     native_queue
     socket
     socket_event_loop
@@ -74,6 +76,7 @@ if(WIN32)
   add_base_test(base_iocp_wait iocp_wait 30)
   foreach(name IN ITEMS
       event_loop
+      event_loop_lifecycle
       task_stability
       task_storage
       execution

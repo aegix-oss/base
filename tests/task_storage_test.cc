@@ -238,7 +238,7 @@ void DelayedAllocationLifetime() {
   // A weak control block can outlive both its task and the scheduler. Returning
   // its allocation on a different thread must not use a destroyed cache.
   auto scheduler =
-      std::make_unique<base::internal::TaskScheduler>(*base::Clock::Get());
+      std::make_unique<TestTaskScheduler>(*base::Clock::Get());
   auto resource = std::make_shared<int>(42);
   std::weak_ptr<int> capture = resource;
   auto task = scheduler->Post([resource] { REQUIRE(false); },
@@ -307,6 +307,45 @@ void ConcurrentAllocationReturns() {
   final_return.join();
 }
 
+void AllocationSizeBoundaries() {
+  auto* cache = new base::internal::TaskAllocationCache;
+  constexpr size_t alignment = alignof(std::max_align_t);
+  constexpr std::array<size_t, 7> sizes{1, 65, 129, 257, 513, 1025, 2048};
+  std::array<void*, sizes.size()> blocks{};
+  // Producer allocations can be returned on the owner. Later owner requests
+  // must still receive their full requested extent, including at size edges.
+  std::thread allocate([&] {
+    for (size_t i = 0; i < sizes.size(); ++i) {
+      blocks[i] = cache->Allocate(sizes[i], alignment);
+    }
+  });
+  allocate.join();
+  for (size_t i = 0; i < sizes.size(); ++i) {
+    cache->Deallocate(blocks[i], sizes[i], alignment);
+  }
+  constexpr std::array<size_t, 7> larger{64, 128, 256, 512, 1024, 2049, 4096};
+  for (size_t i = 0; i < larger.size(); ++i) {
+    auto* block =
+        static_cast<unsigned char*>(cache->Allocate(larger[i], alignment));
+    REQUIRE(reinterpret_cast<uintptr_t>(block) % alignment == 0);
+    std::fill(block, block + larger[i], static_cast<unsigned char>(i));
+    blocks[i] = block;
+  }
+  for (size_t i = 0; i < larger.size(); ++i) {
+    auto* block = static_cast<unsigned char*>(blocks[i]);
+    REQUIRE(std::all_of(block, block + larger[i],
+                        [i](unsigned char value) { return value == i; }));
+  }
+  cache->StopCaching();
+  cache->Release();
+  std::thread release([&] {
+    for (size_t i = 0; i < larger.size(); ++i) {
+      cache->Deallocate(blocks[i], larger[i], alignment);
+    }
+  });
+  release.join();
+}
+
 }  // namespace
 
 int main() {
@@ -316,5 +355,6 @@ int main() {
   ProducerLifetime();
   DelayedAllocationLifetime();
   ConcurrentAllocationReturns();
+  AllocationSizeBoundaries();
   std::cout << "callback storage and lifetime passed\n";
 }

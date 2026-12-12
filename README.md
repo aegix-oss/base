@@ -20,7 +20,7 @@
 
 ### Design
 
-`EventLoop` owns the dispatch policy; platform backends provide native waiting, wakeups and socket watches. The thread that creates the loop also drives it and runs its callbacks. Applications can call `RunOnce()` themselves, or let [Executor](executor.h) create and drive the loop on the current thread or a worker. Cross-thread task submission wakes that owner thread; it does not execute the callback on the submitting thread.
+`EventLoop` owns the dispatch policy; platform backends provide native waiting, wakeups and socket watches. Construction is thread-independent; `Bind()` establishes the thread that drives it and runs its callbacks. Applications can call `RunOnce()` themselves, or let [Executor](executor.h) bind and drive the loop through `Run(callback)` on the current thread or `Start()` on a new worker. Cross-thread task submission wakes that owner thread; it does not execute the callback on the submitting thread.
 
 One `RunOnce()` processes an ordinary-task snapshot, due timers and execution hooks, waits for native activity, dispatches socket readiness, then checks timers and hooks again. Native IOCP completions are handled during the native wait. Ordinary work posted by a callback runs in a later turn, preventing recursive queue draining. Delayed tasks and reusable timers share a deadline heap driven by the loop's monotonic clock. The wait deadline combines the next timer, execution-hook hints and `max_wait`; `max_wait` bounds the native wait, not the duration of user callbacks.
 
@@ -225,6 +225,11 @@ int main() {
     return 1;
   }
   auto& loop = **result;
+  auto bound = loop.Bind();
+  if (!bound.ok()) {
+    std::cerr << bound << '\n';
+    return 1;
+  }
   bool done = false;
   auto task = loop.PostDelayedTask([&done] {
     std::cout << "hello from base\n";
@@ -235,13 +240,15 @@ int main() {
     auto status = loop.RunOnce();
     if (!status.ok()) {
       std::cerr << status << '\n';
+      (void)loop.Close();
       return 1;
     }
   }
+  return loop.Close().ok() ? 0 : 1;
 }
 ```
 
-The example keeps `task` alive while the loop waits. After the delay, the callback prints `hello from base` and sets the flag that ends the loop. Both the callback and the loop condition run on the creating thread.
+The example keeps `task` alive while the loop waits. After the delay, the callback prints `hello from base` and ends the loop. Construction is thread-independent: call `Bind()` on the driving thread before posting any work, then `Close()` on that thread after producers and I/O have stopped. An unbound or closed loop may be destroyed on another thread once concurrent access has ended. Binding is one-shot; `CheckOwner()` only checks ownership.
 
 Build from the application directory:
 
@@ -259,31 +266,30 @@ Run `./build-app/hello` with a single-configuration generator or `.\build-app\Re
 
 int main() {
   base::Executor worker("io-worker");
-  worker.Start(false);  // Returns after the worker's EventLoop is initialized.
+  worker.Start();  // Returns after the worker's EventLoop is initialized.
   worker.Post([] { /* asynchronous work */ });
   const int result = worker.Invoke([] { return 42; });
   worker.Stop();  // Close admission and drain accepted ordinary work.
   worker.Join();
 
   base::Executor current("main-loop");
-  current.Post([&] { current.Stop(); });  // Posting before Start is supported.
-  current.Start(true);  // Blocks on this thread until the loop exits.
+  current.Run([&] { current.Stop(); });  // Drives this thread; creates no worker.
   return result == 42 ? 0 : 1;
 }
 ```
 
-Each Executor runs once. Its EventLoop is created and destroyed on the thread that runs it. `event_loop()` is available only on that thread, for example inside `Post` or `Invoke`; use it there to register sockets or timers. Use Executor's lifecycle methods to stop the driver.
+Each Executor runs once, through either `Start()` or `Run(callback)`. It owns an initially unbound EventLoop; the driving thread binds and closes it. `Run` schedules its ordinary or coroutine entry after initialization and blocks until the loop exits. Returning from the entry does not automatically stop the loop. `event_loop()` is available only on the driving thread; use Executor's lifecycle methods to stop the driver.
 
-`Post` uses a temporary queue only before EventLoop initialization. Startup submits that queue in order; all subsequent work forwards directly to `EventLoop::PostTask`, without an additional Executor node or queue. Only pre-start work needs extra storage (`unique_ptr` plus `packaged_task`). `Invoke` checks an atomic running flag before allocating a task/future, rejects an inactive loop with `std::logic_error`, and rechecks admission under the submission lock.
+`Post`, `Invoke` and `Spawn` require a successful `Start()` or an active `Run`. Calls before startup and after stopping throw `std::logic_error`; there is no pre-start queue. `Post` forwards directly to the EventLoop without an Executor mutex. Cross-thread queue synchronization remains in TaskScheduler.
 
 `Stop()` rejects new submissions, drains accepted ordinary work, and waits for coroutine roots and their children (including coroutine timers). Ordinary delayed work is not guaranteed to execute. `Shutdown()` rejects new submissions and cancels the nursery after the current EventLoop turn: callbacks already in its snapshot may finish, and Executor work left for later turns is discarded. Necessary EventLoop completions continue until the nursery closes. Cancellation is cooperative; an uncancellable operation can delay exit indefinitely. Neither method interrupts a running callback. `Join()` waits for completion; it does not request stopping and cannot be called from a callback. The destructor requests `Shutdown()` and joins; call `Stop()` then `Join()` explicitly when draining is required.
 
-`Post` stores a callable once (one move for rvalues, one copy for lvalues), supports move-only captures, and invokes it as an rvalue, matching EventLoop. Adapt objects that only implement `operator() &` at the call site. `Invoke` synchronously borrows its callback: directly callable objects are neither moved nor copied, and mutable state changes affect the original object. A const object requiring a mutable call uses a local decayed copy. On the loop thread it executes inline; elsewhere `packaged_task` and `future` carry the result or exception. The original callable remains owned by the caller, including its eventual destruction. A cancelled invocation reports `std::future_error` with `broken_promise`. An uncaught `Post` exception stops the loop and propagates through `Join()` or `Start(true)` after cleanup. Submissions after closing throw `std::logic_error`.
+`Post` stores a callable once (one move for rvalues, one copy for lvalues), supports move-only captures, and invokes it as an rvalue, matching EventLoop. Adapt objects that only implement `operator() &` at the call site. `Invoke` synchronously borrows its callback: directly callable objects are neither moved nor copied, and mutable state changes affect the original object. A const object requiring a mutable call uses a local decayed copy. On the loop thread it executes inline; elsewhere `packaged_task` and `future` carry the result or exception. The original callable remains owned by the caller, including its eventual destruction. A cancelled invocation reports `std::future_error` with `broken_promise`. An uncaught `Post` exception stops the loop and propagates through `Join()` or `Run(callback)` after cleanup. Submissions after closing throw `std::logic_error`.
 
-Serialize `Start`, `Join` and destruction externally. `Post`, `Invoke`, `Stop` and `Shutdown` support concurrent callers while the Executor remains alive. Stop producers before destruction, and never destroy the Executor from its own callback. Thread names are best effort; `Start(true)` changes the caller's name and does not restore it.
+Serialize `Start`, `Run`, `Join` and destruction externally. Multiple producers may submit concurrently while running. Before `Stop`, `Shutdown` or destruction, stop producers and wait for every `Post`/`Invoke`/`Spawn` call to return; queued asynchronous callbacks need not have completed. A callback that stops the loop, or exits it by throwing, must obey the same rule. `running_` rejects inactive calls but does not synchronize a submission racing with closure. Never destroy the Executor from its own callback. Thread names are best effort; `Run(callback)` changes the caller's name and does not restore it.
 
 Executor uses the existing logging sink: Info records construction, destruction, joining, start requests, loop readiness/exit and the first Stop/Shutdown request; Error records loop failures. Messages include the thread name and Executor address. Install a logger before starting work to receive them.
 
 ## Coroutine APIs
 
-Linking `base::base` propagates `BASE_ENABLE_COROUTINES=1` or `0`; all consumers must use the same configuration. Only enabled builds declare `Spawn`, `WaitFor`, `WaitUntil`, and `Yield`. `Spawn` accepts a callable producing a void awaitable, such as `base::coro::Task<void>`, and owns the callable/arguments until completion. Use `co_await` on `base::coro::Task<T>` inside the root to obtain results. Waits and yields are owner-thread-only. A root exception cancels the other roots and is rethrown by `Join()` or `Start(true)`. See [the integration notes](coroutine/README.md) and [coroutine tests](tests/coroutine_test.cc).
+Linking `base::base` propagates `BASE_ENABLE_COROUTINES=1` or `0`; all consumers must use the same configuration. Only enabled builds declare `Spawn`, `WaitFor`, `WaitUntil`, and `Yield`. `Spawn` accepts a callable producing a void awaitable, such as `base::coro::Task<void>`, and owns the callable/arguments until completion. Use `co_await` on `base::coro::Task<T>` inside the root to obtain results. Waits and yields are owner-thread-only. A root exception cancels the other roots and is rethrown by `Join()` or `Run(callback)`. See [the integration notes](coroutine/README.md) and [coroutine tests](tests/coroutine_test.cc).

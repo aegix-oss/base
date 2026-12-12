@@ -23,18 +23,26 @@ base::Status SystemError(const char* operation, int fd = -1) {
 }  // namespace
 
 KqueueEventLoop::~KqueueEventLoop() {
+  CheckClosed();
+}
+
+void KqueueEventLoop::Uninitialize() noexcept {
   // Member-owned retired watches outlive port close, so failed EV_DELETE calls
   // cannot leave the kernel referencing already-freed udata during teardown.
-  StopAcceptingTasks();
-  CloseSockets();
   if (port_ >= 0) {
     if (close(port_) < 0) {
       (void)SystemError("close(kqueue)", port_);
     }
   }
+  port_ = -1;
+  socket_watches_.clear();
+  retired_socket_watches_.clear();
 }
 
 NativeHandle KqueueEventLoop::native_handle() const {
+  if (!IsBound()) {
+    return -1;
+  }
   native_io_used_.store(true, std::memory_order_relaxed);
   return port_;
 }
@@ -75,6 +83,9 @@ base::Status KqueueEventLoop::Unregister(int fd, int16_t filter) {
 }
 
 void KqueueEventLoop::WakeUp() {
+  if (!IsBound()) {
+    return;
+  }
   // One pending EVFILT_USER notification is enough to make the owner inspect
   // all published tasks. Do not issue a kevent change for every producer post.
   if (wake_pending_.load(std::memory_order_acquire) ||

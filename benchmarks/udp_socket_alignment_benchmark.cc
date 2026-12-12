@@ -474,7 +474,6 @@ int main(int argc, char** argv) {
   BASE_CHECK(window > 0 && window <= 64);
   base::Executor executor;
   Workload workload(executor, mode, count, size, window, ipv6);
-  executor.Post([&] { workload.Start(); });
-  executor.Start(true);
+  executor.Run([&] { workload.Start(); });
   workload.Print();
 }
