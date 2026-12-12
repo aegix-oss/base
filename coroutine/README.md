@@ -56,8 +56,10 @@ The reference returned by `co_await base::this_coro::executor` has the same
 lifetime and thread restrictions.
 
 * `Spawn(function, args...)` posts a root into the Executor's nursery. Like
-  `Post`, it supports submission before `Start`, move-only state and concurrent
-  producers. Submission never invokes the task inline. The callable must
+  `Post`, it requires successful `Start()` or an active `Run`, and supports
+  move-only state and concurrent producers. Stop producers and complete their
+  submission calls before stopping the Executor. Submission never invokes the
+  task inline. The callable must
   produce a void corral awaitable; value-returning tasks are awaited inside it.
   Arguments are decayed and owned, unless explicitly wrapped in `std::ref`.
 * `WaitFor(TimeDelta)` starts its duration when awaited. Nonpositive durations
@@ -127,7 +129,7 @@ Both nodes are reused across waits and hold only weak context references.
 
 `SpawnScope` encapsulates one `corral::UnsafeNursery` as the boundary to existing
 callback code. Root wrappers catch exceptions and save the first failure for
-Executor's existing `Join`/`Start(true)` reporting path. Cancellation itself is
+Executor's existing `Join`/`Run` reporting path. Cancellation itself is
 not an exception in corral: it propagates through the task tree and destroys
 locals; use RAII for synchronous cleanup.
 
@@ -158,7 +160,7 @@ violate EventLoop's ownership contract.
 `tests/coroutine_test.cc` covers task results and capture lifetime, timer
 deadlines, yielding, combiners, nursery startup/join, same-batch timer
 cancellation, delayed cancellation confirmations, root exceptions, concurrent
-Spawn/Stop, and shutdown of tasks queued before startup. `executor_test.cc`
+producers followed by Stop, and rejection before startup. `executor_test.cc`
 also checks at compile time that all four APIs are present only in enabled
 builds, and retains the existing Post/Invoke/lifecycle regression tests.
 `coroutine_timer_test.cc` additionally covers mode exclusivity, rearming while

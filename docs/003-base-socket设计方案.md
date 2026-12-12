@@ -37,7 +37,7 @@ CPU 开销是回调和协程两套 API 共同的设计与验收要求。两者�
 | `EventLoop` | `RegisterSocket/UnregisterSocket/RearmSocket/ArtificiallyNotifyEvent` | POSIX/WFMO 就绪驱动；通知本身不读取 payload |
 | `IocpEventLoop` | `AssociateHandle`、`NativeCompletion`、原生完成分发 | 实现 Windows 原生 UDP 异步收发；同一 socket 不混用 readiness 注册 |
 | `Timer/PostDelayedTask` | 所属线程上的定时任务 | 仅用于超时及有界重试，不用定时轮询检查可读可写 |
-| `net/SocketAddress/IpAddress` | IPv4/IPv6 地址值、原生地址转换及 IPv6 scope ID | TCP/UDP 共用；实际绑定端口由 Socket 查询 |
+| `network/SocketAddress/IpAddress` | IPv4/IPv6 地址值、原生地址转换及 IPv6 scope ID | TCP/UDP 共用；实际绑定端口由 Socket 查询 |
 | `BufferPool` | 所属线程字节池 | 当前 socket 接收不使用它，直接持有固定数组；其它业务仍可独立使用 |
 | `Status/StatusOr` | 通用错误表达 | 复用错误分类；按需保留 socket 原生错误码 |
 | corral / `base::coro` | 自定义 awaiter、结构化取消、nursery | 实现 socket awaiter，不新增 `use_awaitable/use_future/use_promise` token 系统 |
@@ -45,7 +45,7 @@ CPU 开销是回调和协程两套 API 共同的设计与验收要求。两者�
 
 现有 `Executor::event_loop()` 仍然是 **public、仅允许所属线程访问**，并非 private。当前 `IsCurrent()` 还支持同一线程上嵌套 Executor 的判断。方案不借此调整这些接口；若以后收紧访问权限，可单独增加 `UdpSocket` 友元。
 
-当前 [SocketAddress](../net/socket_address.h) 已提供原生 sockaddr 双向转换和 IPv6 scope ID。当前 `EventLoop` 没有统一的 socket 操作关闭登记机制；通过“关闭完成后才能析构”的契约管理资源，不为 socket 新增自动托管关闭登记，具体见第 10 节。
+当前 [SocketAddress](../network/socket_address.h) 已提供原生 sockaddr 双向转换和 IPv6 scope ID。当前 `EventLoop` 没有统一的 socket 操作关闭登记机制；通过“关闭完成后才能析构”的契约管理资源，不为 socket 新增自动托管关闭登记，具体见第 10 节。
 
 ### 2.2 从两个参考实现中取什么
 
@@ -76,23 +76,25 @@ MsQuic 有自己的 execution/datapath，并不能直接替换成一个公共 UD
 | `Socket` | `PlatformOpen(Type::kTcp/kUdp)`、公共选项、地址、句柄、线程检查、`Bind/Close` 入口、`WaitClosed/closed/capabilities` |
 | `UdpSocket final` | 数据报校验、批量与卸载、Storage、UDP 发送/接收及取消 |
 | `TcpSocket final` | Connect/Listen/Accept、部分读写、EOF、ShutdownWrite、连接与接受操作的取消 |
-| 公共内部辅助 | `SocketOperationQueue/SocketOperationCache`、`SocketCallback/SocketSubscription`、Windows 原生完成保护 |
+| 通用回调 | `base::MoveOnlyCallback` 提供只移动的回调存储，独立于网络模块 |
+| 公共内部辅助 | `SocketOperationQueue/SocketOperationCache`、`SocketSubscription`、Windows 原生完成保护 |
 | 协程辅助 | `SocketAwaiter<Result>` 保存结果与 continuation，`SocketCloseAwaiter<SocketType>` 共享关闭排空；协议 awaiter 保留各自取消和结果语义 |
 
 `Socket` 不提供通用虚拟 Send/Receive，也不拥有接收 payload；其析构为 protected，调用方持有具体 `unique_ptr<UdpSocket/TcpSocket>`。`Bind/Close` 为虚函数，具体 final 类型调用可去虚化。发送、接收、Pump 和协议状态机仍按具体类型编译，不为减少代码行数增加逐包虚调用。
 
 ## 4. 目录和构建安排
 
-Socket 相关实现集中在 `base/net`；协程适配仍放在 `base/coroutine`：
+Socket 相关实现集中在 `base/network`；协程适配仍放在 `base/coroutine`：
 
 ```text
 base/
-  net/
+  move_only_callback.h                    # 通用只移动回调
+  network/
     socket.h / socket.cc                   # 公共句柄、地址、选项与关闭通知
     socket_types.h                         # Buffer、传输结果、选项与能力
     socket_address.h / socket_address.cc   # IPv4/IPv6 与原生地址转换
     socket_queue.h                         # SocketOperationQueue/Cache
-    socket_callback.h / socket_completion.h # 回调、订阅与原生完成辅助
+    socket_subscription.h / socket_completion.h # 订阅与原生完成辅助
     udp_socket.h / udp_socket.cc           # UDP 公共接口及操作管理
     udp_socket_posix.cc / udp_socket_win.cc # mmsg、卸载、IOCP/WFMO
     udp_packet.h / udp_send_batch.h        # 数据报模型与内部聚合算法
@@ -110,7 +112,7 @@ base/
   examples/
     udp_example.cc / tcp_example.cc        # 本地回调/协程示例入口
     socket_endpoint_main.cc               # 独立客户端/服务端入口
-    net/
+    network/
       udp_client.h / udp_client.cc
       udp_server.h / udp_server.cc
       tcp_client.h / tcp_client.cc
@@ -155,7 +157,7 @@ TCP/UDP 属于 base 核心功能，没有独立启用开关。协程 API 与源�
 
 ### 5.2 C++ 类型定义
 
-以下为 [net/udp_packet.h](../net/udp_packet.h) 中的数据类型节选；共用的 `ConstBuffer/MutableBuffer`、`SocketTransferResult`、`SocketOptions` 和 `SocketCapabilities` 定义在 [net/socket_types.h](../net/socket_types.h)。它们不依赖 corral，回调和协程共用。`PacketInfo` 专门描述接收信息；发送参数直接放在 Datagram 中，不让调用者填写接收时间、丢包计数等无意义的发送字段。
+以下为 [network/udp_packet.h](../network/udp_packet.h) 中的数据类型节选；共用的 `ConstBuffer/MutableBuffer`、`SocketTransferResult`、`SocketOptions` 和 `SocketCapabilities` 定义在 [network/socket_types.h](../network/socket_types.h)。它们不依赖 corral，回调和协程共用。`PacketInfo` 专门描述接收信息；发送参数直接放在 Datagram 中，不让调用者填写接收时间、丢包计数等无意义的发送字段。
 
 ```cpp
 #include <cstddef>
@@ -163,7 +165,7 @@ TCP/UDP 属于 base 核心功能，没有独立启用开关。协程 API 与源�
 #include <optional>
 #include <span>
 
-#include "base/net/socket_address.h"
+#include "base/network/socket_address.h"
 #include "base/timestamp.h"
 
 namespace base {
@@ -381,7 +383,7 @@ StartReceive/async_receive_batch 在接收回调内部的重入调用返回 Fail
 
 ### 5.5 共用选项与能力
 
-`SocketOptions` 按值保存在 Socket 内部。以下为当前默认值与适用范围，完整字段见 [socket_types.h](../net/socket_types.h)：
+`SocketOptions` 按值保存在 Socket 内部。以下为当前默认值与适用范围，完整字段见 [socket_types.h](../network/socket_types.h)：
 
 | 选项 | 默认值 | 作用 |
 | --- | --- | --- |
@@ -400,7 +402,7 @@ TCP 不使用 UDP 专属元数据和卸载选项，对应 capabilities 保持 fa
 
 ## 6. UDP API 与并发约定
 
-以下按 [UdpSocket](../net/udp_socket.h) 与 [Socket](../net/socket.h) 列出公开接口节选；继承接口单独注明，不重复声明成派生类成员。错误分类采用 base 的 Status；内部 `SocketCallback` 支持 move-only callable，小回调内联存储，较大回调按需分配。
+以下按 [UdpSocket](../network/udp_socket.h) 与 [Socket](../network/socket.h) 列出公开接口节选；继承接口单独注明，不重复声明成派生类成员。错误分类采用 base 的 Status；公开的 `base::MoveOnlyCallback` 支持 move-only callable，小回调内联存储，较大回调按需分配。
 
 ```cpp
 namespace base {
@@ -496,7 +498,7 @@ class UdpSocket final : public Socket {
 
 ### 7.1 对象与连接建立
 
-[TcpSocket](../net/tcp_socket.h) 是 `Socket` 的 final 派生类。同一种对象可用于未连接客户端、监听器或已连接字节流，不再增加另一套 Executor、线程或原生句柄包装。监听器与 Accept 返回的连接是两个独立对象；关闭监听器不会替应用关闭已交付连接。
+[TcpSocket](../network/tcp_socket.h) 是 `Socket` 的 final 派生类。同一种对象可用于未连接客户端、监听器或已连接字节流，不再增加另一套 Executor、线程或原生句柄包装。监听器与 Accept 返回的连接是两个独立对象；关闭监听器不会替应用关闭已交付连接。
 
 - 客户端：Open 后可选 Bind 指定本地地址，再 Connect/async_connect。readiness 路径未显式绑定时由 OS 自动选择地址；Windows ConnectEx 所需的 wildcard/端口 0 绑定由实现完成。连接成功后更新 LocalAddress。
 - 服务端：Open、Bind、Listen，随后一次 Accept/async_accept 接受一个连接。backlog 默认 128，必须为正数。一个监听器同时最多有一个接受操作，可以在上次完成后再次发起。
@@ -545,7 +547,7 @@ payload 始终借用至完成或取消确认，队列不复制数据。计数包
 
 ### 7.4 粘包、拆包属于应用协议
 
-TcpSocket 提供真实字节流，不把一次 send 与一次 receive 强行配对，也不在通用库中猜测消息边界。当前 TCP 示例已通过 [MessageFramer](../examples/net/message_framer.h) 处理应用层分帧：4 字节大端长度头，后接最多 65536 字节正文。
+TcpSocket 提供真实字节流，不把一次 send 与一次 receive 强行配对，也不在通用库中猜测消息边界。当前 TCP 示例已通过 [MessageFramer](../examples/network/message_framer.h) 处理应用层分帧：4 字节大端长度头，后接最多 65536 字节正文。
 
 `Feed()` 允许长度头分多次到达、正文分段到达，以及一次读取中包含多个消息；完整消息的 callback view 仅在回调期间有效。超长长度被拒绝，空消息可以表示，EOF 时 `Finish()` 检查是否残留不完整头部或正文。解析器可按需持有未完整正文，其分配属于应用分帧成本，不应误归为 TcpSocket 原生接收分配。
 
@@ -565,7 +567,7 @@ TCP Platform 独立保存 connect、accept、send、receive 的原生操作，�
 
 ### 7.6 示例、日志与验证边界
 
-TCP/UDP 客户端与服务端已各自拆为 `.h/.cc`，共同有限示例生命周期由 `examples/net/socket_owner.h` 管理。独立程序为 `base_tcp_server_example/base_tcp_client_example` 和 `base_udp_server_example/base_udp_client_example`；参数是端口，第二个参数可选 `--coroutine`。服务端处理一个连接或一次数据报交换后退出，不是长期运行的生产服务。客户端/服务端可分别选择回调或协程，关闭协程构建时不接受该参数。
+TCP/UDP 客户端与服务端已各自拆为 `.h/.cc`，共同有限示例生命周期由 `examples/network/socket_owner.h` 管理。独立程序为 `base_tcp_server_example/base_tcp_client_example` 和 `base_udp_server_example/base_udp_client_example`；参数是端口，第二个参数可选 `--coroutine`。服务端处理一个连接或一次数据报交换后退出，不是长期运行的生产服务。客户端/服务端可分别选择回调或协程，关闭协程构建时不接受该参数。
 
 示例启动、绑定/监听、连接、关闭与一次交换结束用 INFO；逐块/逐包字节数和解析细节用 DEBUG；操作失败用 ERROR；只有可恢复异常才用 WARN，不为凑级别而把正常事件标成警告。调试日志用于观察示例，CPU 基准必须关闭逐包打印；服务端 stdout 的 `LISTEN <port>` 就绪行与 stderr 日志分开。
 
@@ -735,7 +737,7 @@ TCP 已在 `coroutine/tcp_awaiter.h/.cc` 提供 `TcpConnectAwaiter/TcpAcceptAwai
 必须使用 corral 的异步 finally 覆盖正常返回、异常与父取消。socket 建立在 try_ 外，Bind 和业务收发放在 try_ 内；清理完成后才能离开外层作用域。corral 取消不是 C++ 异常，普通 catch (...) 不能代替这项保证。[当前 corral 的异步清理说明](../coroutine/corral/doc/01_getting_started.md)
 
 ```cpp
-// 位于 namespace base 内；辅助函数省略，完整示例见 examples/net/udp_server.cc。
+// 位于 namespace base 内；辅助函数省略，完整示例见 examples/network/udp_server.cc。
 coro::Task<void> Echo(std::size_t max_batches) {
   auto& executor = co_await base::this_coro::executor;
 
@@ -917,7 +919,7 @@ MsQuic 保留自己的 datapath 与执行设施。base 的 UdpSocket 可供新�
 
 复杂度主要集中在 Windows 取消后退休、部分发送结果、固定数组的安全复用和 Executor 退出协调；POSIX 普通收发本身相对直接。不要第一步把所有卸载和调度优化同时引入，否则难以识别 CPU 收益来源。
 
-当前地址与 socket 实现已集中到 `net/`，CMake 已纳入 TCP/UDP 与条件编译的 awaiter。继续复用 EventLoop 分发和 Executor 的 nursery 关闭流程，不新增 UdpSocketContext、自动关闭登记表或 Executor 退出条件。后续性能调整须单独说明最小改动及实测收益，不能为减少重复代码随意合并协议热路径。
+当前地址与 socket 实现已集中到 `network/`，CMake 已纳入 TCP/UDP 与条件编译的 awaiter。继续复用 EventLoop 分发和 Executor 的 nursery 关闭流程，不新增 UdpSocketContext、自动关闭登记表或 Executor 退出条件。后续性能调整须单独说明最小改动及实测收益，不能为减少重复代码随意合并协议热路径。
 
 ## 15. 参考索引
 
