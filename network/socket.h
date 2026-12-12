@@ -73,7 +73,7 @@ class Socket : protected SocketEventListener {
   // I/O entry points rely on the caller's owner-thread contract. Teardown
   // checks thread ownership explicitly in every build.
   void CheckThread() const {
-    BASE_DCHECK(owner_ == std::this_thread::get_id());
+    BASE_DCHECK_EQ(owner_, std::this_thread::get_id());
   }
 
   // Initialize an already-owned transport, including an adopted handle. Any

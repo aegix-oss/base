@@ -1,3 +1,4 @@
+#include "base/check.h"
 #include "base/coroutine/this_coro.h"
 #include "base/executor.h"
 
@@ -47,6 +48,11 @@ coro::Task<std::unique_ptr<int>> Child(base::Executor& executor) {
   co_return std::make_unique<int>(42);
 }
 
+coro::Task<int> CheckOperandTask(base::Executor& executor) {
+  co_await executor.Yield();
+  co_return 42;
+}
+
 void Basics(bool current_thread) {
   base::Executor executor;
   std::vector<int> order;
@@ -67,6 +73,7 @@ void Basics(bool current_thread) {
                   7);  // Coroutine-lambda captures stay alive across awaits.
           auto value = co_await Child(executor);
           REQUIRE(*value == 42);
+          BASE_CHECK_EQ(co_await CheckOperandTask(executor), 42);
           auto& loop = executor.event_loop();
           auto deadline = loop.clock().Now() + TimeDelta::FromMilliseconds(2);
           co_await executor.WaitUntil(deadline);

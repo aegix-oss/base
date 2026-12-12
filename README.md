@@ -105,6 +105,10 @@ Pass callbacks directly to the forwarding-reference APIs. Tasks invoke their sto
 
 Logging uses `base/logging.h`. Install an application-owned `base::Logger` with `base::SetLogger()` before starting workers, or leave it unset to disable logs. Registration must not race logging. `LOGT/D/I/W/E`, per-call-site rate limits and once-only messages honor the sink filter; failed checks and fatal errors terminate even without a sink. See [the example sink](examples/console_logger.h).
 
+Checks use `base/check.h`. `BASE_CHECK` and `BASE_CHECK_EQ/NE/LT/LE/GT/GE` remain active in every build. Comparisons evaluate each operand once and include both values in failure diagnostics; successful checks do not format values. The corresponding `BASE_DCHECK` macros are debug-only: with `NDEBUG`, expressions are type-checked but never evaluated. Do not put operations required for program behavior inside a `BASE_DCHECK` expression.
+
+Checks also accept streamed context, for example `BASE_CHECK(ready) << "socket=" << fd` or `BASE_CHECK_EQ(actual, expected) << "packet size"`. Streamed expressions run only on failure, and never for a disabled `BASE_DCHECK`. Raw pointer comparisons print addresses, including character pointers; character values include their numeric representation. Failed checks fall back to `stderr` when no logger is installed, Error logging is filtered, or constructing the log message fails.
+
 The five socket registries use `base::flat_hash_map<Key, T, Hash, Eq, Allocator>`. It supports general copyable keys, movable values, transparent lookup, copying, allocator propagation, node extraction/merge, and access/insertion/erasure/capacity interfaces. Its defaults use standard-library hashing with transparent string lookup. Growth and tombstone cleanup invalidate references and iterators. See the [container notes](FLAT_HASH_MAP.md) for contracts and limitations.
 
 ### Windows (PowerShell, Visual Studio 2022)

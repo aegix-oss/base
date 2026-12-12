@@ -20,8 +20,8 @@ int64_t CurrentMicroseconds() {
 #if defined(__linux__) || defined(__ANDROID__)
   timespec value;
   BASE_CHECK_EQ(clock_gettime(CLOCK_MONOTONIC, &value), 0);
-  BASE_CHECK_GE(value.tv_sec, 0);
-  BASE_CHECK_LE(value.tv_sec, (INT64_MAX - 999999) / 1000000);
+  BASE_DCHECK_GE(value.tv_sec, 0);
+  BASE_DCHECK_LE(value.tv_sec, (INT64_MAX - 999999) / 1000000);
   return static_cast<int64_t>(value.tv_sec) * 1000000 + value.tv_nsec / 1000;
 #else
   return std::chrono::duration_cast<std::chrono::microseconds>(
@@ -40,8 +40,8 @@ Clock* Clock::Get() {
 Timestamp Clock::Now() const {
   const int64_t now = CurrentMicroseconds();
   const int64_t offset = offset_microseconds.load(std::memory_order_acquire);
-  BASE_CHECK_GE(now, 0);
-  BASE_CHECK_LT(now, INT64_MAX - std::max(int64_t{0}, offset));
+  BASE_DCHECK_GE(now, 0);
+  BASE_DCHECK_LT(now, INT64_MAX - std::max(int64_t{0}, offset));
   return Timestamp::FromMicroseconds(std::max(int64_t{1}, now + offset));
 }
 

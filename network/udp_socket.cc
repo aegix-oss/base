@@ -113,7 +113,7 @@ DatagramSendResult UdpSocket::Send(const Datagram& packet) {
     return result;
   }
   const auto sent = TrySend(packet, 0, false);
-  BASE_DCHECK(sent.kind != IoResult::kPending);
+  BASE_DCHECK_NE(sent.kind, IoResult::kPending);
   result.native_error = sent.error;
   result.status = SocketError(sent.error, "UDP send");
   if (result.status.ok()) {
@@ -301,7 +301,7 @@ Status UdpSocket::SubmitSingle(const Datagram& packet,
       EnqueueSend(std::move(operation), token, true);
       return {};
     }
-    BASE_DCHECK(result.kind == IoResult::kBlocked);
+    BASE_DCHECK_EQ(result.kind, IoResult::kBlocked);
     BlockSend(result.error);
   }
   operation->packet = packet;
@@ -411,7 +411,7 @@ void UdpSocket::Notify() {
 }
 
 void UdpSocket::Pump() {
-  BASE_DCHECK(owner_ == std::this_thread::get_id());
+  BASE_DCHECK_EQ(owner_, std::this_thread::get_id());
   if (pumping_) {
     return;
   }

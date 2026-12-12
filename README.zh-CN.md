@@ -105,6 +105,10 @@ Socket 操作和析构均在所属 EventLoop 线程执行。发送数据借用�
 
 日志统一使用 `base/logging.h`。启动工作线程前，通过 `base::SetLogger()` 安装宿主实现的 `base::Logger`；未安装时关闭日志。注册操作不能与日志调用并发。`LOGT/D/I/W/E`、按调用点限频及仅输出一次的日志遵循 sink 过滤；CHECK/FATAL 即使没有 sink 也会终止进程。[示例 sink](examples/console_logger.h) 展示了接入方式。
 
+检查使用 `base/check.h`。`BASE_CHECK` 和 `BASE_CHECK_EQ/NE/LT/LE/GT/GE` 在所有构建中生效；比较参数各求值一次，失败诊断包含两侧的值，成功路径不格式化。对应的 `BASE_DCHECK` 宏仅在 Debug 生效：定义 `NDEBUG` 后仍检查表达式类型，但不会求值。程序正常运行所必需的操作不能放在 `BASE_DCHECK` 表达式内。
+
+检查支持流式附加信息，例如 `BASE_CHECK(ready) << "socket=" << fd` 或 `BASE_CHECK_EQ(actual, expected) << "packet size"`。流式表达式仅在检查失败时求值，禁用的 `BASE_DCHECK` 也不会求值。原始指针比较输出地址，包括字符指针；字符值会附带数字表示。未安装 logger、Error 日志被过滤或构造日志消息失败时，失败检查会向 `stderr` 输出兜底诊断。
+
 5 处 socket 注册表采用 `base::flat_hash_map<Key, T, Hash, Eq, Allocator>`。已支持通用可复制键、可移动值、透明查询、容器复制、allocator 传播、节点提取/合并，以及访问、插入、删除和容量接口。默认基于标准库哈希，并提供字符串透明查询。扩容及墓碑清理会使迭代器和引用失效，具体契约和限制见[容器说明](FLAT_HASH_MAP.md)。
 
 测试范围与性能数据见[验证记录](benchmarks/README.zh-CN.md)。

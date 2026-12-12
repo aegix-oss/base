@@ -427,7 +427,7 @@ void TcpSocket::Notify() {
 }
 
 void TcpSocket::Pump() {
-  BASE_DCHECK(owner_ == std::this_thread::get_id());
+  BASE_DCHECK_EQ(owner_, std::this_thread::get_id());
   if (pumping_) {
     return;
   }

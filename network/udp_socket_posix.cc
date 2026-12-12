@@ -221,7 +221,7 @@ int PopulateSendControl(const Datagram& packet,
     add(IPPROTO_UDP, UDP_SEGMENT, segment);
   }
 #else
-  BASE_DCHECK(segment_size == 0);
+  BASE_DCHECK_EQ(segment_size, 0u);
 #endif
   if (!message.msg_controllen) {
     message.msg_control = nullptr;

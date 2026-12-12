@@ -183,7 +183,7 @@ auto BufferPool::Maintain(size_t max_blocks) -> UpdateState {
 }
 
 void BufferPool::CheckThread() const {
-  BASE_DCHECK(owner_thread_ == std::this_thread::get_id());
+  BASE_DCHECK_EQ(owner_thread_, std::this_thread::get_id());
 }
 
 std::unique_ptr<char[]> BufferPool::AllocateBytes(size_t size) {
