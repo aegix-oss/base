@@ -18,6 +18,7 @@
 #include "base/event_loop.h"
 
 #if BASE_ENABLE_COROUTINES
+#include "base/coroutine/coroutine.h"
 #include "base/coroutine/delayed_awaiter.h"
 #include "base/coroutine/spawn_scope.h"
 #include "base/coroutine/this_coro.h"
@@ -102,7 +103,7 @@ class Executor final {
   // exception cancels the other roots and is rethrown by Join / Start(true).
   template <class Function, class... Args>
     requires(std::invocable<std::decay_t<Function>, std::decay_t<Args>...> &&
-             corral::Awaitable<std::invoke_result_t<std::decay_t<Function>,
+             coro::Awaitable<std::invoke_result_t<std::decay_t<Function>,
                                                     std::decay_t<Args>...>,
                                void>)
   void Spawn(Function&& function, Args&&... args) {

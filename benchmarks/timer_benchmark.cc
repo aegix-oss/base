@@ -1,5 +1,9 @@
 #include "base/executor.h"
 
+#if BASE_ENABLE_COROUTINES
+namespace coro = base::coro;
+#endif
+
 // Usage: base_timer_benchmark callback|coroutine timers period_us duration_ms
 // period_us=0 keeps all workload timers idle. Timed workloads warm up for
 // approximately 250ms, then execute an identical fixed number of expirations.
@@ -225,7 +229,7 @@ class TimerBenchmark {
   }
 
 #if BASE_ENABLE_COROUTINES
-  corral::Task<void> RunTimer(size_t index) {
+  coro::Task<void> RunTimer(size_t index) {
     auto& slot = slots_[index];
     auto timer = loop_->CreateTimer();
     if (!timer.ok()) {

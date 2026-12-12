@@ -22,13 +22,19 @@ independently in an application: it also affects Executor's class layout.
 
 ## APIs
 
+Include `base/coroutine/coroutine.h` for the public `base::coro` names.
+These are the original corral types/functions, without wrapper tasks or runtime
+overhead. A consumer may add `namespace coro = base::coro;` in its own `.cc`;
+the library does not install a global namespace alias. EventLoop traits and
+other integration internals still use corral directly.
+
 `Executor::Current()` returns the Executor driving the calling thread, or
 `nullptr` outside an Executor run. It is also available without coroutine
 support. Roots, awaited children, nursery children and ordinary callbacks can
 use it without passing an Executor reference through every function:
 
 ```cpp
-corral::Task<void> Work() {
+base::coro::Task<void> Work() {
   auto& executor = co_await base::this_coro::executor;
   co_await executor.WaitFor(base::TimeDelta::FromMilliseconds(100));
   co_await executor.Yield();
@@ -83,7 +89,7 @@ its mode for life. The no-argument overload and `Timer::async_wait()` are
 available only with `BASE_ENABLE_COROUTINES=1`.
 
 ```cpp
-corral::Task<base::Status> Tick(base::Executor& executor) {
+base::coro::Task<base::Status> Tick(base::Executor& executor) {
   auto& loop = executor.event_loop();
   auto created = loop.CreateTimer();
   if (!created.ok()) co_return created.status();

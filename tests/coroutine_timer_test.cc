@@ -1,6 +1,8 @@
 #include "base/executor.h"
 
-#include <corral/corral.h>
+#include "base/coroutine/coroutine.h"
+
+namespace coro = base::coro;
 
 #include <memory>
 
@@ -18,7 +20,7 @@ std::unique_ptr<base::Timer> NewTimer(base::EventLoop& loop) {
 void ModesAndReuse() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> corral::Task<void> {
+  executor.Spawn([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     REQUIRE(base::IsFailedPrecondition(co_await timer->async_wait()));
@@ -64,7 +66,7 @@ void ModesAndReuse() {
 void RescheduleAndSingleWaiter() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> corral::Task<void> {
+  executor.Spawn([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     // A due timer can be postponed before its ready entry is dispatched.
@@ -100,7 +102,7 @@ void RescheduleAndSingleWaiter() {
     loop.PostTask([&] { REQUIRE_OK(timer->SetDeadline(loop.clock().Now())); })
         .Detach();
     auto results =
-        co_await corral::allOf(timer->async_wait(), timer->async_wait());
+        co_await coro::allOf(timer->async_wait(), timer->async_wait());
     REQUIRE(std::get<0>(results).ok());
     REQUIRE(base::IsFailedPrecondition(std::get<1>(results)));
     done = true;
@@ -113,7 +115,7 @@ void RescheduleAndSingleWaiter() {
 void CancelAndDestroy() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> corral::Task<void> {
+  executor.Spawn([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     bool returned = false;
@@ -159,17 +161,17 @@ void CancelAndDestroy() {
 void CorralCancellation() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> corral::Task<void> {
+  executor.Spawn([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     REQUIRE_OK(timer->SetDeadline(Timestamp::Infinite()));
-    auto race = co_await corral::anyOf(timer->async_wait(), executor.Yield());
+    auto race = co_await coro::anyOf(timer->async_wait(), executor.Yield());
     REQUIRE(!std::get<0>(race) && std::get<1>(race));
     REQUIRE(!timer->IsSet());
 
     // Cancelling a completed-but-not-delivered old wait must preserve a new
     // schedule, and must invalidate the queued cancellation notification.
-    corral::Event interrupt;
+    coro::Event interrupt;
     REQUIRE_OK(timer->SetDeadline(Timestamp::Infinite()));
     loop.PostTask([&] {
           timer->Cancel();
@@ -177,8 +179,7 @@ void CorralCancellation() {
           interrupt.trigger();
         })
         .Detach();
-    auto cancelled =
-        co_await corral::anyOf(timer->async_wait(), interrupt.get());
+    auto cancelled = co_await coro::anyOf(timer->async_wait(), interrupt.get());
     REQUIRE(!std::get<0>(cancelled) && std::get<1>(cancelled));
     REQUIRE(timer->IsSet());
     co_await executor.Yield();
@@ -195,7 +196,7 @@ void CorralCancellation() {
 void SameBatchAndStoppedAdmission() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> corral::Task<void> {
+  executor.Spawn([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     auto cancelling = loop.CreateTimer([&] { timer->Cancel(); });
@@ -223,7 +224,7 @@ void SameBatchAndStoppedAdmission() {
 void ShutdownAndLoopLifetime() {
   base::Executor executor;
   bool unwound = false;
-  executor.Spawn([&]() -> corral::Task<void> {
+  executor.Spawn([&]() -> coro::Task<void> {
     struct Guard {
       bool& unwound;
       ~Guard() { unwound = true; }
@@ -253,37 +254,37 @@ void ShutdownAndLoopLifetime() {
 void DeferredNotificationReuse() {
   base::Executor executor;
   bool done = false;
-  executor.Spawn([&]() -> corral::Task<void> {
+  executor.Spawn([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
     auto timer = NewTimer(loop);
     for (int i = 0; i != 8; ++i) {
       REQUIRE_OK(timer->SetDeadline(Timestamp::Infinite()));
       // From the second iteration onward, this queues the next cancellation
       // while the preceding notification is still resuming its waiter.
-      auto cancel = [&]() -> corral::Task<void> {
+      auto cancel = [&]() -> coro::Task<void> {
         timer->Cancel();
         co_return;
       };
-      auto results = co_await corral::allOf(timer->async_wait(), cancel());
+      auto results = co_await coro::allOf(timer->async_wait(), cancel());
       REQUIRE(base::IsCancelled(std::get<0>(results)));
 
       // Cancel a queued notification through corral, then immediately reuse
       // the same timer; the stale notification must not resume the new wait.
-      corral::Event interrupt;
+      coro::Event interrupt;
       REQUIRE_OK(timer->SetDeadline(Timestamp::Infinite()));
-      auto cancel_wait = [&]() -> corral::Task<void> {
+      auto cancel_wait = [&]() -> coro::Task<void> {
         timer->Cancel();
         REQUIRE_OK(timer->SetDeadline(Timestamp::Infinite()));
         interrupt.trigger();
         co_return;
       };
-      auto wait = [&]() -> corral::Task<void> {
+      auto wait = [&]() -> coro::Task<void> {
         auto result =
-            co_await corral::anyOf(timer->async_wait(), interrupt.get());
+            co_await coro::anyOf(timer->async_wait(), interrupt.get());
         REQUIRE(!std::get<0>(result));
         REQUIRE(timer->IsSet());
       };
-      co_await corral::allOf(wait(), cancel_wait());
+      co_await coro::allOf(wait(), cancel_wait());
     }
     REQUIRE_OK(timer->SetDeadline(loop.clock().Now()));
     REQUIRE_OK(co_await timer->async_wait());
