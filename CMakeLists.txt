@@ -45,6 +45,7 @@ add_library(base STATIC
   scoped_task.cc
   logging.cc
   status.cc
+  net/dns_resolver.cc
   net/socket.cc
   net/socket_address.cc
   net/tcp_socket.cc
@@ -62,6 +63,7 @@ add_library(base::base ALIAS base)
 
 if(BASE_ENABLE_COROUTINES)
   target_sources(base PRIVATE
+    coroutine/dns_awaiter.cc
     coroutine/spawn_scope.cc
     coroutine/this_coro.cc
     coroutine/timer_awaiter.cc

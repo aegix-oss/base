@@ -71,6 +71,18 @@ Socket 的创建与操作在所属 Executor 线程完成，跨线程时通过 `P
 
 入门可查看 [TCP 示例](examples/tcp_example.cc) 或 [UDP 示例](examples/udp_example.cc)，完整契约见 [TCP](net/tcp_socket.h)、[UDP](net/udp_socket.h) 与[公共选项](net/socket_types.h)。图中的箭头表示归属、依赖与调度关系，不表示每个报文都要调用一次 `Executor::Post`。
 
+## DNS 解析
+
+[`DnsResolver`](net/dns_resolver.h) 将主机名或数字 IP 解析为拥有自身数据的 `SocketAddress`，可直接用于 TCP/UDP 接口。默认 `AF_UNSPEC` 查询两种地址族，也可指定 `AF_INET` 或 `AF_INET6`。结果按地址族（IPv4 优先）、地址字节、scope ID、端口排序并去重；该顺序用于稳定展示，不表示连接优先级，也不实现 Happy Eyeballs 策略。
+
+在 Executor 线程调用 `DnsResolver::Open(executor)` 创建解析器。非协程接口 `Resolve(host, port, callback, family)` 受理后立即返回 `StatusOr<RequestId>`；受理失败不会调用回调，受理成功则在同一 Executor 线程交付一次结果，包括取消结果。协程接口 `async_resolve(host, port, family)` 复用相同实现，只挂起调用协程。两者的完成结果均为 `StatusOr<std::vector<SocketAddress>>`。
+
+每个解析器持有一个工作线程和有界队列，默认最多保留 64 个尚未交付的请求。可能阻塞的系统 `getaddrinfo` 在工作线程运行，保留系统 DNS/hosts 解析行为；EventLoop 仍可处理其他任务和 I/O。同一解析器内的查询串行处理，无需 Asio、自行编解码 DNS 报文或新定义地址类型。`NotFound` 表示未找到地址，`Unavailable` 表示系统解析失败，`ResourceExhausted` 表示队列或资源受限；原生解析错误码保留在错误信息中。
+
+`Cancel(id)` 仅取消该尚未交付的请求。`Close()` 拒绝新查询并取消在途请求，必须等待 `WaitClosed()` 后才能销毁解析器或停止其 Executor；协程中应在 `base::coro::try_(...).finally(...)` 内 `co_await resolver->async_close()`。系统 `getaddrinfo` 无法被可移植地中断，因此取消和关闭需要等待正在执行的查询返回，不提供硬性超时保证。关闭 `BASE_ENABLE_COROUTINES` 后，非协程接口仍可使用。
+
+[完整 DNS 示例](examples/dns_example.cc) 包含两种方式的创建、查询、错误处理与关闭流程。启用示例后，可运行 `base_dns_callback_example [host]` 或 `base_dns_coroutine_example [host]`（Windows 添加 `.exe`）；默认解析 `localhost`，端口为 443。
+
 ## 编译与运行
 
 在 `base` 仓库根目录执行以下命令。需要 CMake 3.19 或更高版本、启用异常的 C++20 编译器，以及提供 `std::format` 的标准库。`BASE_ENABLE_COROUTINES` 默认开启，首次配置需要 Git 和网络，由 [cmake/corral.cmake](cmake/corral.cmake) 下载固定版本的 corral 到 `coroutine/corral/`。设置 `-DBASE_ENABLE_COROUTINES=OFF` 后不下载 corral，也不提供协程 API。离线构建可传入 `-DFETCHCONTENT_SOURCE_DIR_BASE_CORRAL=/path/to/corral` 指定已有上游仓库目录。标准库缺少 `std::format` 时，可安装 fmt 的 CMake 包并设置 `-DBASE_USE_FMT=ON`。测试、示例和微基准（`BASE_BUILD_BENCHMARKS`）默认关闭。

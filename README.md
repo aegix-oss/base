@@ -71,6 +71,18 @@ Optional facilities use `SocketFeature::{kDisabled,kAuto,kRequired}` and expose 
 
 Start with the [TCP example](examples/tcp_example.cc) or [UDP example](examples/udp_example.cc), then consult the public [TCP](net/tcp_socket.h), [UDP](net/udp_socket.h) and [options](net/socket_types.h) contracts. The diagrams show ownership, dependency and dispatch relationships; they do not imply an `Executor::Post` call for every packet.
 
+## DNS resolution
+
+[`DnsResolver`](net/dns_resolver.h) resolves hostnames and numeric IPs to owning `SocketAddress` values that can be passed directly to TCP/UDP APIs. `AF_UNSPEC` queries both address families; `AF_INET` and `AF_INET6` restrict the result. Results are deduplicated and sorted by family (IPv4 first), address bytes, scope ID and port. This is a stable address list, not a connection preference or Happy Eyeballs policy.
+
+Create the resolver with `DnsResolver::Open(executor)` on the Executor thread. Callback `Resolve(host, port, callback, family)` returns a `StatusOr<RequestId>` immediately after admission; rejected requests invoke no callback. Accepted requests deliver exactly one result on that same Executor thread, including cancellation. `async_resolve(host, port, family)` uses the same implementation and suspends only the calling coroutine. Both return `StatusOr<std::vector<SocketAddress>>` as the completion result.
+
+Each resolver owns one worker thread and a bounded queue (64 undelivered requests by default). Blocking system `getaddrinfo` calls run on that worker, preserving system DNS/hosts behavior while the EventLoop continues handling tasks and I/O. Queries on one resolver are processed serially. No Asio dependency, DNS packet implementation or additional address type is needed. `NotFound` reports no address, `Unavailable` a system lookup failure, and `ResourceExhausted` a queue/resource limit; native lookup errors retain their numeric code in the message.
+
+`Cancel(id)` cancels only that undelivered request. `Close()` rejects new requests and cancels outstanding ones; wait for `WaitClosed()` before destroying the resolver or stopping its Executor. In coroutines, put `co_await resolver->async_close()` in `base::coro::try_(...).finally(...)`. System `getaddrinfo` cannot be interrupted portably: cancellation and close wait for any running lookup to return, so they have no hard timeout. The callback interface also works with `BASE_ENABLE_COROUTINES=OFF`.
+
+The [complete DNS example](examples/dns_example.cc) includes creation, error handling and close/drain in both styles. With examples enabled, run `base_dns_callback_example [host]` or `base_dns_coroutine_example [host]` (append `.exe` on Windows); the default host is `localhost` and the port is 443.
+
 ## Build and run
 
 Run the following commands from the root of the `base` repository. You need CMake 3.19 or later, C++20 with exceptions enabled, and a standard library providing `std::format`. `BASE_ENABLE_COROUTINES` defaults to ON: [cmake/corral.cmake](cmake/corral.cmake) fetches a pinned corral revision into `coroutine/corral/`, requiring Git and network access on initial configuration. Set `-DBASE_ENABLE_COROUTINES=OFF` to disable fetching and omit the coroutine APIs. For offline builds, set `-DFETCHCONTENT_SOURCE_DIR_BASE_CORRAL=/path/to/corral` to an existing upstream checkout. If your standard library lacks `std::format`, use `-DBASE_USE_FMT=ON` with an installed fmt CMake package. Tests, examples and microbenchmarks (`BASE_BUILD_BENCHMARKS`) are off by default.

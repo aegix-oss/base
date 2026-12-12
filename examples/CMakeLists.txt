@@ -18,6 +18,21 @@ add_library(base_socket_examples STATIC
   net/udp_client.cc
   net/udp_server.cc
 )
+
+foreach(mode callback coroutine)
+  if(mode STREQUAL "coroutine" AND NOT BASE_ENABLE_COROUTINES)
+    continue()
+  endif()
+  add_executable(base_dns_${mode}_example dns_example.cc)
+  target_link_libraries(base_dns_${mode}_example PRIVATE base::base)
+  target_compile_definitions(base_dns_${mode}_example PRIVATE
+    BASE_DNS_EXAMPLE_COROUTINE=$<STREQUAL:${mode},coroutine>)
+  set_target_properties(base_dns_${mode}_example PROPERTIES FOLDER "base/examples")
+  if(BASE_BUILD_TESTS)
+    add_test(NAME base_dns_${mode}_example COMMAND base_dns_${mode}_example localhost)
+    set_tests_properties(base_dns_${mode}_example PROPERTIES TIMEOUT 30)
+  endif()
+endforeach()
 target_link_libraries(base_socket_examples PUBLIC base::base)
 set_target_properties(base_socket_examples PROPERTIES FOLDER "base/examples")
 

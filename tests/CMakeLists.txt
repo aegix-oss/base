@@ -15,6 +15,7 @@ foreach(name IN ITEMS
     buffer_pool
     byte_io
     dispatch_completions
+    dns_resolver
     flat_hash_map
     flat_hash_map_api
     logging
