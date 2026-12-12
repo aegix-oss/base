@@ -9,10 +9,67 @@
 - Watch sockets for readiness using IOCP (default) or WFMO on Windows, epoll on Linux and Android, and kqueue on macOS.
 - Use `net/udp_socket.h` and `net/tcp_socket.h` for callback or coroutine I/O on the owning Executor. TCP supports connect, accept, stream transfer and half-close; UDP supports datagrams and capability-based batching.
 - Drive an EventLoop with `Executor`, either on the calling thread or on a named worker, using asynchronous `Post()` and synchronous `Invoke()`.
-- Use corral tasks through `Executor::Spawn()`, `WaitFor()`, `WaitUntil()` and `Yield()`. Coroutine support is enabled by default.
+- Use `base::coro` tasks through `Executor::Spawn()`, `WaitFor()`, `WaitUntil()` and `Yield()`. Coroutine support is enabled by default.
 - Schedule immediate or delayed work with `PostTask()` and `PostDelayedTask()`. The returned `ScopedTask` cancels pending work when destroyed. Keep it on the loop thread for cancellation, or call `Detach()` to let the task run independently of the handle.
 - Schedule a reusable one-shot timer with `CreateTimer()`. Set its absolute deadline using the loop's monotonic clock, then cancel or rearm it as needed.
 - Read and write binary data, including QUIC variable-length integers, with `ByteReader` and `ByteWriter`. Use `BufferPool` for reusable buffer storage.
+
+## Event loop architecture
+
+![Event loop architecture: Executor, shared scheduling and native backends](docs/images/event-loop-architecture.png)
+
+### Design
+
+`EventLoop` owns the dispatch policy; platform backends provide native waiting, wakeups and socket watches. The thread that creates the loop also drives it and runs its callbacks. Applications can call `RunOnce()` themselves, or let [Executor](executor.h) create and drive the loop on the current thread or a worker. Cross-thread task submission wakes that owner thread; it does not execute the callback on the submitting thread.
+
+One `RunOnce()` processes an ordinary-task snapshot, due timers and execution hooks, waits for native activity, dispatches socket readiness, then checks timers and hooks again. Native IOCP completions are handled during the native wait. Ordinary work posted by a callback runs in a later turn, preventing recursive queue draining. Delayed tasks and reusable timers share a deadline heap driven by the loop's monotonic clock. The wait deadline combines the next timer, execution-hook hints and `max_wait`; `max_wait` bounds the native wait, not the duration of user callbacks.
+
+Socket readiness is merged before delivery. Registration IDs prevent late events from reaching a new socket that reuses the same descriptor. Edge-triggered users drain I/O until it would block; non-edge-triggered users rearm their interests. Cross-thread wakeups are coalesced. Callbacks run serially and should finish promptly: blocking one callback delays every other task, timer and socket on that loop.
+
+### Supported facilities
+
+| Facility | API and behavior |
+| --- | --- |
+| Tasks | `PostTask`, `PostDelayedTask`; thread-safe submission, cancellation through `ScopedTask`, detached fire-and-forget work |
+| Timers | `CreateTimer`, absolute deadlines, cancel/rearm; callback or optional `async_wait` |
+| Socket events | Readable/writable/error notifications, registration, removal, rearming and deferred artificial notifications |
+| Protocol progress | `RegisterExecution` hooks before/after native waiting, with a hint for the next wait deadline |
+| Executor | `Post`, `Invoke`, current-thread/worker driving, graceful `Stop`, cancelling `Shutdown`, and `Join` |
+| Coroutines | `Spawn`, `WaitFor`, `WaitUntil`, `Yield` and corral structured concurrency on the same loop |
+
+| Platform | Backend | I/O model |
+| --- | --- | --- |
+| Windows | IOCP (default) | Native overlapped completions and socket readiness adapters |
+| Windows | WFMO (optional) | Bounded readiness backend with a shared high-resolution timer |
+| Linux / Android | epoll | Nonblocking readiness I/O |
+| macOS | kqueue | Nonblocking readiness I/O |
+
+See [EventLoop's contract](event_loop.h), [the scheduler](task_scheduler.h) and [Executor usage](#run-with-executor). `EventLoop` itself creates no worker thread; coroutine support can be disabled without removing callback APIs.
+
+## Socket architecture
+
+![Socket architecture: TCP and UDP APIs, common facilities and platform I/O](docs/images/socket-architecture.png)
+
+### Design
+
+`TcpSocket` and `UdpSocket` are concrete transports built on [Socket](net/socket.h). The common layer manages owner-thread checks, native handles, binding, addresses, options, capabilities and close notifications. Each transport owns its I/O state machine, queues, receive storage and cancellation rules. Callback APIs and coroutine awaiters use the same transport operations, backpressure and native I/O; selecting an API does not create a second scheduler or worker.
+
+Open and operate sockets on their Executor's thread, entering it through `Post`, `Invoke` or `Spawn` when needed. POSIX backends use nonblocking syscalls and readiness notifications. Windows can use overlapped IOCP operations or the selected loop's readiness path. Queued operations deliver callbacks/continuations later on the owner thread, even when native I/O completes immediately. Admission status and eventual completion are separate results. UDP also provides an immediate nonblocking `Send(packet)` overload.
+
+Each socket has a fixed 65,535-byte receive buffer. Receive results borrow that storage: subscription views expire when the callback returns; one-shot/awaited views expire at the next accepted receive or `Close()`. Queued sends borrow payload bytes until completion, including cancellation retirement. Send queues are bounded by operation count and bytes; receive processing has a per-dispatch budget. Close rejects new work and retires pending operations: call `Close()` and await `WaitClosed()`, or `co_await async_close()` in `coro::try_(...).finally(...)`, before destruction. Keep the Executor alive through that drain.
+
+### Supported facilities
+
+| Layer | Capabilities |
+| --- | --- |
+| Common | IPv4/IPv6 and IPv6 scope IDs; bind/local address; socket buffer options; capability reporting; bounded sends; deferred completion; cancellation and explicit close/drain |
+| TCP | Connect, listen/accept, queued stream sends, one-shot or subscription receives, EOF and write half-close; `TCP_NODELAY` and keepalive; coroutine connect/accept/send/receive/close |
+| UDP | Immediate or queued datagrams, ordered send batches with per-packet results, receive batches, truncation reporting and optional destination/TOS/hop-limit/timestamp/drop metadata; coroutine send/batch/receive/close |
+| UDP acceleration | Linux `sendmmsg`/`recvmmsg` and GSO/GRO; Windows USO/URO where available; ordinary nonblocking I/O fallback |
+
+Optional facilities use `SocketFeature::{kDisabled,kAuto,kRequired}` and expose the enabled result through `capabilities()`. Availability depends on the OS, loop, options and route; `kAuto` allows fallback, while `kRequired` reports an unavailable requested facility. Batching and offloads preserve datagram boundaries. TCP is a byte stream, so message framing belongs to the application; [the framing example](examples/net/message_framer.h) demonstrates this distinction.
+
+Start with the [TCP example](examples/tcp_example.cc) or [UDP example](examples/udp_example.cc), then consult the public [TCP](net/tcp_socket.h), [UDP](net/udp_socket.h) and [options](net/socket_types.h) contracts. The diagrams show ownership, dependency and dispatch relationships; they do not imply an `Executor::Post` call for every packet.
 
 ## Build and run
 
@@ -51,6 +108,73 @@ ctest --test-dir build --output-on-failure
 ```
 
 The last command runs the [UDP loopback example](examples/event_loop_example.cc). Each of the 100 rounds sends 16 packets while running delayed work and a timer. A successful run reports `packets_echoed=1600`, `delayed=100`, and `timer=100`, followed by timing statistics.
+
+### Android (NDK cross-compilation)
+
+Android uses the epoll backend and POSIX TCP/UDP implementations. Install the Android NDK, CMake, Ninja and SDK Platform-Tools (`adb`). Run from the `base` repository root. The example targets `arm64-v8a` and API 26; choose the ABI and minimum API for your application/device, and use a separate build directory for each ABI. These are example settings, not a declaration of the library's minimum supported Android version. Toolchain arguments follow the [NDK CMake guide](https://developer.android.com/ndk/guides/cmake).
+
+The commands below build fmt for Android as well as base, so they also work with an NDK whose libc++ lacks `std::format`. In the local NDK r26b check, the default format probe failed and `BASE_USE_FMT=ON` was needed. Use an existing [fmt source checkout](https://fmt.dev/latest/get-started/) or obtain one first:
+
+```sh
+git clone --depth 1 https://github.com/fmtlib/fmt.git build-android/fmt-src
+```
+
+**Windows host (PowerShell)** — replace the NDK path with your installation:
+
+```powershell
+$androidNdk = 'C:/path/to/Android/Sdk/ndk/<version>'
+$androidPrefix = Join-Path $PWD 'build-android/fmt-arm64-install'
+$androidArgs = @(
+  '-G', 'Ninja',
+  "-DCMAKE_TOOLCHAIN_FILE=$androidNdk/build/cmake/android.toolchain.cmake",
+  '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-26',
+  '-DANDROID_STL=c++_static', '-DCMAKE_BUILD_TYPE=Release'
+)
+cmake -S build-android/fmt-src -B build-android/fmt-arm64 @androidArgs `
+  -DFMT_TEST=OFF -DFMT_DOC=OFF -DFMT_INSTALL=ON -DBUILD_SHARED_LIBS=OFF `
+  -DCMAKE_INSTALL_LIBDIR=lib "-DCMAKE_INSTALL_PREFIX=$androidPrefix"
+cmake --build build-android/fmt-arm64 --parallel
+cmake --install build-android/fmt-arm64
+cmake -S . -B build-android/arm64 @androidArgs `
+  -DBASE_USE_FMT=ON "-Dfmt_DIR=$androidPrefix/lib/cmake/fmt" `
+  -DBASE_BUILD_EXAMPLES=ON -DBASE_BUILD_TESTS=OFF
+cmake --build build-android/arm64 --parallel
+```
+
+**Linux/macOS host (Bash)** — the same target configuration:
+
+```bash
+android_ndk='/path/to/Android/Sdk/ndk/<version>'  # Replace with your installed NDK path.
+android_prefix="$PWD/build-android/fmt-arm64-install"
+android_args=(
+  -G Ninja
+  "-DCMAKE_TOOLCHAIN_FILE=$android_ndk/build/cmake/android.toolchain.cmake"
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
+  -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+)
+cmake -S build-android/fmt-src -B build-android/fmt-arm64 "${android_args[@]}" \
+  -DFMT_TEST=OFF -DFMT_DOC=OFF -DFMT_INSTALL=ON -DBUILD_SHARED_LIBS=OFF \
+  -DCMAKE_INSTALL_LIBDIR=lib "-DCMAKE_INSTALL_PREFIX=$android_prefix"
+cmake --build build-android/fmt-arm64 --parallel
+cmake --install build-android/fmt-arm64
+cmake -S . -B build-android/arm64 "${android_args[@]}" \
+  -DBASE_USE_FMT=ON "-Dfmt_DIR=$android_prefix/lib/cmake/fmt" \
+  -DBASE_BUILD_EXAMPLES=ON -DBASE_BUILD_TESTS=OFF
+cmake --build build-android/arm64 --parallel
+```
+
+Outputs include `build-android/arm64/libbase.a` and Android executables under `build-android/arm64/examples/`. Coroutine support remains enabled by default. To use an NDK with working `std::format`, skip the fmt build and replace the two fmt arguments with `-DBASE_USE_FMT=OFF`. Do not use a host-built fmt library for the Android target.
+
+With a matching device/emulator connected and USB debugging authorized, run the loopback example (the commands work in both shells):
+
+```sh
+adb shell mkdir -p /data/local/tmp/base
+adb push build-android/arm64/examples/base_event_loop_example /data/local/tmp/base/
+adb shell chmod 755 /data/local/tmp/base/base_event_loop_example
+adb shell /data/local/tmp/base/base_event_loop_example 100
+```
+
+This standalone example uses `c++_static`, so no separate `libc++_shared.so` push is needed. For APK/JNI integration, add `base` through `add_subdirectory`, link `base::base` and use the application's consistent ABI, API and [C++ runtime configuration](https://developer.android.com/ndk/guides/cpp-support). With `c++_shared`, package that runtime too. Setting `BASE_BUILD_TESTS=ON` builds Android test executables, but host `ctest` cannot run them directly; deploy them with `adb` or configure a cross-compiling runner.
 
 ## Use base in an application
 
@@ -144,4 +268,4 @@ Executor uses the existing logging sink: Info records construction, destruction,
 
 ## Coroutine APIs
 
-Linking `base::base` propagates `BASE_ENABLE_COROUTINES=1` or `0`; all consumers must use the same configuration. Only enabled builds declare `Spawn`, `WaitFor`, `WaitUntil`, and `Yield`. `Spawn` accepts a callable producing a void corral awaitable and owns the callable/arguments until completion. Use `co_await` on `corral::Task<T>` inside the root to obtain results. Waits and yields are owner-thread-only. A root exception cancels the other roots and is rethrown by `Join()` or `Start(true)`. See [the integration notes](coroutine/README.md) and [coroutine tests](tests/coroutine_test.cc).
+Linking `base::base` propagates `BASE_ENABLE_COROUTINES=1` or `0`; all consumers must use the same configuration. Only enabled builds declare `Spawn`, `WaitFor`, `WaitUntil`, and `Yield`. `Spawn` accepts a callable producing a void awaitable, such as `base::coro::Task<void>`, and owns the callable/arguments until completion. Use `co_await` on `base::coro::Task<T>` inside the root to obtain results. Waits and yields are owner-thread-only. A root exception cancels the other roots and is rethrown by `Join()` or `Start(true)`. See [the integration notes](coroutine/README.md) and [coroutine tests](tests/coroutine_test.cc).

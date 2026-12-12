@@ -9,10 +9,67 @@
 - 监听 socket 就绪事件。Windows 默认使用 IOCP，也可选用 WFMO；Linux 和 Android 使用 epoll，macOS 使用 kqueue。
 - 通过 `net/udp_socket.h`、`net/tcp_socket.h` 在所属 Executor 上使用回调或协程收发。TCP 支持连接、接受连接、字节流及半关闭；UDP 支持报文及按系统能力选择的批量操作。
 - 通过 `Executor` 在当前线程或指定名称的工作线程上驱动 EventLoop，支持异步 `Post()` 和同步 `Invoke()`。
-- 默认启用 corral 协程集成，提供 `Executor::Spawn()`、`WaitFor()`、`WaitUntil()` 和 `Yield()`，支持 corral 的任务组合与取消。
+- 默认启用协程支持，通过 `base::coro` 使用任务与组合操作，提供 `Executor::Spawn()`、`WaitFor()`、`WaitUntil()` 和 `Yield()`，支持协作式取消。
 - 通过 `PostTask()` 和 `PostDelayedTask()` 投递普通任务和延迟任务。返回的 `ScopedTask` 析构时会取消待执行任务。需要取消时，在事件循环线程持有句柄；希望任务独立执行时，调用 `Detach()`。
 - 通过 `CreateTimer()` 创建可复用的单次定时器。使用事件循环的单调时钟设置绝对截止时间，之后可取消或重新设定。
 - 使用 `ByteReader` 和 `ByteWriter` 读写二进制数据，包括 QUIC 变长整数；使用 `BufferPool` 复用缓冲区。
+
+## 事件循环架构
+
+![事件循环架构：Executor、公共调度层与平台后端](docs/images/event-loop-architecture.zh-CN.png)
+
+### 设计原理
+
+`EventLoop` 统一管理调度规则，平台后端负责原生等待、唤醒和 socket 监听。创建事件循环的线程也是驱动循环和执行回调的线程。应用可以自行调用 `RunOnce()`，也可以由 [Executor](executor.h) 在当前线程或工作线程上创建并驱动循环。跨线程投递任务会唤醒所属线程，回调仍在所属线程执行。
+
+一轮 `RunOnce()` 依次处理普通任务快照、到期定时器和 execution hook，再等待原生事件、分发 socket 就绪通知，最后再次检查定时器和 hook。IOCP 原生完成通知在底层等待阶段处理。回调中新投递的普通任务留到后续轮次，避免递归排空队列。延迟任务与可复用 Timer 共用基于单调时钟的截止时间堆；下一次定时器、hook 返回的等待提示和 `max_wait` 共同决定原生等待截止时间。`max_wait` 约束等待时间，不限制用户回调的执行时长。
+
+Socket 就绪事件合并后再交付；注册 ID 防止迟到事件误投给复用了同一描述符的新 socket。边沿触发模式需要读写到 would-block，非边沿触发模式按需重新激活监听。跨线程唤醒会合并。所有回调串行执行，应及时返回：阻塞一个回调会延迟同一循环上的其他任务、定时器和 I/O。
+
+### 支持的功能
+
+| 功能 | 接口与行为 |
+| --- | --- |
+| 任务 | `PostTask`、`PostDelayedTask`；线程安全投递，通过 `ScopedTask` 取消，支持 `Detach` 后独立执行 |
+| 定时器 | `CreateTimer`、绝对截止时间、取消与重新设定；支持回调及可选的 `async_wait` |
+| Socket 事件 | 可读、可写、错误通知；注册、移除、重新激活及延后交付的人工通知 |
+| 协议推进 | `RegisterExecution` 在原生等待前后执行 hook，并提供下一次等待的截止时间提示 |
+| Executor | `Post`、`Invoke`、当前线程/工作线程驱动、排空式 `Stop`、取消式 `Shutdown` 与 `Join` |
+| 协程 | `Spawn`、`WaitFor`、`WaitUntil`、`Yield` 及同一循环上的 corral 结构化并发 |
+
+| 平台 | 后端 | I/O 模型 |
+| --- | --- | --- |
+| Windows | IOCP（默认） | 原生 overlapped 完成通知及 socket 就绪适配 |
+| Windows | WFMO（可选） | 容量受限的就绪后端，共用高精度定时器 |
+| Linux / Android | epoll | 非阻塞就绪 I/O |
+| macOS | kqueue | 非阻塞就绪 I/O |
+
+接口约定见 [EventLoop](event_loop.h)、[任务调度器](task_scheduler.h) 和 [Executor 用法](#使用-executor-驱动事件循环)。`EventLoop` 自身不创建工作线程；关闭协程编译选项后，回调 API 仍可使用。
+
+## Socket 架构
+
+![Socket 架构：TCP/UDP 接口、公共设施与平台 I/O](docs/images/socket-architecture.zh-CN.png)
+
+### 设计原理
+
+`TcpSocket` 和 `UdpSocket` 是基于 [Socket](net/socket.h) 的具体传输实现。公共层管理所属线程检查、原生句柄、绑定、地址、选项、能力与关闭通知；各传输分别管理 I/O 状态机、队列、接收存储和取消规则。回调接口与协程 awaiter 共用同一套传输操作、背压和原生 I/O，选择协程接口不会额外创建调度器或工作线程。
+
+Socket 的创建与操作在所属 Executor 线程完成，跨线程时通过 `Post`、`Invoke` 或 `Spawn` 进入。POSIX 使用非阻塞系统调用与就绪通知；Windows 可使用 overlapped IOCP 或所选循环的就绪路径。排队操作即使立即完成原生 I/O，也会延后在所属线程交付回调或恢复协程。接口返回的受理状态与最终完成结果分开报告；UDP 还提供立即返回的非阻塞 `Send(packet)` 重载。
+
+每个 socket 持有固定的 65,535 字节接收缓冲区。接收结果借用该存储：订阅回调中的视图在回调返回后失效，单次接收或协程返回的视图在下一次接收被受理或 `Close()` 时失效。排队发送借用 payload 直到完成，包括取消后等待原生操作退出的阶段。发送队列按操作数和字节数限制容量，接收处理按每轮预算推进。关闭时拒绝新操作并排空在途操作；析构前必须 `Close()` 并等待 `WaitClosed()`，或在 `coro::try_(...).finally(...)` 中 `co_await async_close()`。整个排空期间 Executor 必须保持存活。
+
+### 支持的功能
+
+| 层次 | 能力 |
+| --- | --- |
+| 公共层 | IPv4/IPv6 与 IPv6 scope ID；绑定及本地地址；socket 缓冲区选项；能力查询；有界发送队列；延后完成；取消与显式关闭/排空 |
+| TCP | 连接、监听/接受连接、排队字节流发送、单次或订阅接收、EOF 与写半关闭；`TCP_NODELAY` 和 keepalive；协程连接/接受/发送/接收/关闭 |
+| UDP | 立即或排队发送报文、有序批量发送及逐包结果、批量接收、截断标记；可选目的地址、TOS、hop limit、时间戳与丢包计数元数据；协程发送/批量发送/接收/关闭 |
+| UDP 加速 | Linux `sendmmsg`/`recvmmsg` 与 GSO/GRO；可用时使用 Windows USO/URO；回退到普通非阻塞 I/O |
+
+可选能力通过 `SocketFeature::{kDisabled,kAuto,kRequired}` 配置，并通过 `capabilities()` 查询启用结果。实际可用性取决于操作系统、事件循环、选项与路由；`kAuto` 允许降级，`kRequired` 会报告请求能力不可用。批量与卸载操作保留报文边界。TCP 则是字节流，拆包/粘包由应用协议处理，[消息分帧示例](examples/net/message_framer.h) 展示了这一用法。
+
+入门可查看 [TCP 示例](examples/tcp_example.cc) 或 [UDP 示例](examples/udp_example.cc)，完整契约见 [TCP](net/tcp_socket.h)、[UDP](net/udp_socket.h) 与[公共选项](net/socket_types.h)。图中的箭头表示归属、依赖与调度关系，不表示每个报文都要调用一次 `Executor::Post`。
 
 ## 编译与运行
 
@@ -53,6 +110,73 @@ ctest --test-dir build --output-on-failure
 ```
 
 最后一条命令运行 [UDP 回环示例](examples/event_loop_example.cc)。示例执行 100 轮，每轮发送 16 个包，同时运行延迟任务和定时器。成功时可看到 `packets_echoed=1600`、`delayed=100` 和 `timer=100`，随后是耗时统计。
+
+### Android（NDK 交叉编译）
+
+Android 使用 epoll 后端及 POSIX TCP/UDP 实现。先安装 Android NDK、CMake、Ninja 和 SDK Platform-Tools（`adb`），以下命令在 `base` 仓库根目录执行。示例目标为 `arm64-v8a`、API 26；请按应用和设备选择 ABI 与最低 API，并为不同 ABI 使用独立构建目录。这些是示例配置，不代表本库声明的最低 Android 版本。工具链参数见 [NDK CMake 官方说明](https://developer.android.com/ndk/guides/cmake)。
+
+下面先为 Android 编译 fmt，再编译 base，兼容 libc++ 尚不支持 `std::format` 的 NDK。本机检查中，NDK r26b 未通过默认 format 检测，需要启用 `BASE_USE_FMT=ON`。可以使用已有的 [fmt 源码](https://fmt.dev/latest/get-started/)，或先获取一份：
+
+```sh
+git clone --depth 1 https://github.com/fmtlib/fmt.git build-android/fmt-src
+```
+
+**Windows 宿主机（PowerShell）**：将 NDK 路径替换为实际安装位置。
+
+```powershell
+$androidNdk = 'C:/path/to/Android/Sdk/ndk/<version>'
+$androidPrefix = Join-Path $PWD 'build-android/fmt-arm64-install'
+$androidArgs = @(
+  '-G', 'Ninja',
+  "-DCMAKE_TOOLCHAIN_FILE=$androidNdk/build/cmake/android.toolchain.cmake",
+  '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-26',
+  '-DANDROID_STL=c++_static', '-DCMAKE_BUILD_TYPE=Release'
+)
+cmake -S build-android/fmt-src -B build-android/fmt-arm64 @androidArgs `
+  -DFMT_TEST=OFF -DFMT_DOC=OFF -DFMT_INSTALL=ON -DBUILD_SHARED_LIBS=OFF `
+  -DCMAKE_INSTALL_LIBDIR=lib "-DCMAKE_INSTALL_PREFIX=$androidPrefix"
+cmake --build build-android/fmt-arm64 --parallel
+cmake --install build-android/fmt-arm64
+cmake -S . -B build-android/arm64 @androidArgs `
+  -DBASE_USE_FMT=ON "-Dfmt_DIR=$androidPrefix/lib/cmake/fmt" `
+  -DBASE_BUILD_EXAMPLES=ON -DBASE_BUILD_TESTS=OFF
+cmake --build build-android/arm64 --parallel
+```
+
+**Linux/macOS 宿主机（Bash）**：使用相同的目标配置。
+
+```bash
+android_ndk='/path/to/Android/Sdk/ndk/<version>'  # 替换为已安装的 NDK 路径。
+android_prefix="$PWD/build-android/fmt-arm64-install"
+android_args=(
+  -G Ninja
+  "-DCMAKE_TOOLCHAIN_FILE=$android_ndk/build/cmake/android.toolchain.cmake"
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
+  -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+)
+cmake -S build-android/fmt-src -B build-android/fmt-arm64 "${android_args[@]}" \
+  -DFMT_TEST=OFF -DFMT_DOC=OFF -DFMT_INSTALL=ON -DBUILD_SHARED_LIBS=OFF \
+  -DCMAKE_INSTALL_LIBDIR=lib "-DCMAKE_INSTALL_PREFIX=$android_prefix"
+cmake --build build-android/fmt-arm64 --parallel
+cmake --install build-android/fmt-arm64
+cmake -S . -B build-android/arm64 "${android_args[@]}" \
+  -DBASE_USE_FMT=ON "-Dfmt_DIR=$android_prefix/lib/cmake/fmt" \
+  -DBASE_BUILD_EXAMPLES=ON -DBASE_BUILD_TESTS=OFF
+cmake --build build-android/arm64 --parallel
+```
+
+产物包括 `build-android/arm64/libbase.a` 和 `build-android/arm64/examples/` 下的 Android 可执行文件；协程支持仍默认开启。如果 NDK 已通过 `std::format` 检测，可以跳过 fmt 构建，将两个 fmt 参数替换为 `-DBASE_USE_FMT=OFF`。不要给 Android 目标链接宿主机版本的 fmt 库。
+
+连接 ABI 匹配的设备或模拟器并授权 USB 调试后，可运行回环示例；下面命令适用于两种 shell：
+
+```sh
+adb shell mkdir -p /data/local/tmp/base
+adb push build-android/arm64/examples/base_event_loop_example /data/local/tmp/base/
+adb shell chmod 755 /data/local/tmp/base/base_event_loop_example
+adb shell /data/local/tmp/base/base_event_loop_example 100
+```
+
+上述独立可执行示例使用 `c++_static`，无需单独推送 `libc++_shared.so`。集成 APK/JNI 时，通过 `add_subdirectory` 引入 base、链接 `base::base`，并与应用统一 ABI、API 和 [C++ 运行时配置](https://developer.android.com/ndk/guides/cpp-support)；使用 `c++_shared` 时还要打包该运行库。开启 `BASE_BUILD_TESTS=ON` 可编译 Android 测试程序，但宿主机 `ctest` 无法直接执行它们，需通过 `adb` 部署或配置交叉编译运行器。
 
 ## 在自己的程序中使用
 
@@ -146,13 +270,13 @@ Executor 使用现有 logging 模块：Info 记录构造、析构、等待线程
 
 ## 协程 API
 
-链接 `base::base` 会传递 `BASE_ENABLE_COROUTINES=1` 或 `0`，所有调用方须使用一致配置。以下 API 仅在启用时声明；使用说明和取消约束见 [coroutine/README.md](coroutine/README.md)。
+链接 `base::base` 会传递 `BASE_ENABLE_COROUTINES=1` 或 `0`，所有调用方须使用一致配置。应用通过 `base::coro` 使用公开协程类型；`base/executor.h` 已包含对应声明。以下 API 仅在启用时声明；使用说明和取消约束见 [coroutine/README.md](coroutine/README.md)。
 
 ```cpp
 #include "base/executor.h"
 
 #if BASE_ENABLE_COROUTINES
-corral::Task<void> Work(base::Executor& executor) {
+base::coro::Task<void> Work(base::Executor& executor) {
   co_await executor.WaitFor(base::TimeDelta::FromMilliseconds(10));
   const auto deadline = executor.event_loop().clock().Now()
       + base::TimeDelta::FromMilliseconds(10);
