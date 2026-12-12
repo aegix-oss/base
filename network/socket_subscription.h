@@ -33,7 +33,7 @@ class SocketSubscription {
   // Install only outside dispatch; transports enforce their receiver admission
   // policy before calling this. No per-delivery allocation is introduced.
   void Set(Callback&& receive, ErrorCallback&& error) {
-    BASE_CHECK(!invoking_ && receive && error);
+    BASE_DCHECK(!invoking_ && receive && error);
     receive_ = std::move(receive);
     error_ = std::move(error);
     stopped_ = false;
@@ -67,7 +67,7 @@ class SocketSubscription {
  private:
   template <class CallbackType, class Value>
   void Dispatch(CallbackType& callback, Value&& value) {
-    BASE_CHECK(!invoking_ && !stopped_ && callback);
+    BASE_DCHECK(!invoking_ && !stopped_ && callback);
     invoking_ = true;
     try {
       callback(std::forward<Value>(value));

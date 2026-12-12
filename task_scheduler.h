@@ -6,11 +6,13 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/clock.h"
 #include "base/task.h"
 
@@ -60,19 +62,24 @@ class TaskScheduler {
     const bool owner = IsOwner();
     auto task =
         MakeTask(std::forward<Callback>(callback), delay, owner, run_allowed);
-    if (!task || !Submit(task, delay, owner, false)) {
+    if (!task || !Submit(task, delay, owner)) {
       return nullptr;
     }
     return task;
   }
   // Executor does not expose a cancellation handle. Transfer the sole node
   // reference into its queue instead of creating and discarding a second one.
+  // Its caller guarantees valid admission and quiesces producers before Stop.
   template <class Callback>
-  bool PostDetached(Callback&& callback, const bool* run_allowed) {
-    const bool owner = IsOwner();
-    auto task = MakeTask(std::forward<Callback>(callback), TimeDelta::Zero(),
-                         owner, run_allowed);
-    return task && Submit(task, TimeDelta::Zero(), owner, true);
+  void PostDetached(Callback&& callback, const bool* run_allowed, bool owner) {
+#ifndef NDEBUG
+    if (IsEmptyCallback(callback) || !accepting()) {
+      throw std::logic_error("Executor EventLoop rejected dispatch");
+    }
+#endif
+    auto task = AllocateTask(std::forward<Callback>(callback), TimeDelta::Zero(),
+                            owner, run_allowed);
+    SubmitDetached(task, owner);
   }
   // Owner-only reusable node creation; initially absent from the deadline heap.
   template <class Callback>
@@ -94,6 +101,8 @@ class TaskScheduler {
   // Swap submitted work into reusable snapshots and return the common sequence
   // cutoff. Work published after the snapshot belongs to a subsequent turn.
   // A completely empty owner may skip the lock when no publication is visible.
+  // Dispatch phases below rely on EventLoop::RunOnce's owner check; their
+  // repeated owner assertions are debug-only.
   uint64_t BeginTurn();
   // Merge the two ordered ordinary snapshots in place and execute all entries
   // that are still pending. Returns whether the snapshots contained any
@@ -131,7 +140,9 @@ class TaskScheduler {
     return bound_.load(std::memory_order_acquire) &&
            std::this_thread::get_id() == lifetime_->owner;
   }
-  void CheckOwner() const;
+  // Owner-only operations rely on the caller's thread-affinity contract.
+  // Inline so release builds do not retain an empty out-of-line call.
+  void CheckOwner() const { BASE_DCHECK(IsOwner()); }
 
  private:
   template <class Callback>
@@ -146,6 +157,14 @@ class TaskScheduler {
       DiscardCallback(std::forward<Callback>(callback));
       return nullptr;
     }
+    return AllocateTask(std::forward<Callback>(callback), delay, owner,
+                        run_allowed);
+  }
+  template <class Callback>
+  std::shared_ptr<ScheduledTask> AllocateTask(Callback&& callback,
+                                             TimeDelta delay,
+                                             bool owner,
+                                             const bool* run_allowed) {
     using Node = CallableTask<std::decay_t<Callback>>;
     auto task =
         (delay > TimeDelta::Zero() || owner)
@@ -160,8 +179,9 @@ class TaskScheduler {
   // sequence here so every concrete callback type shares the same policy.
   bool Submit(std::shared_ptr<ScheduledTask>& task,
               base::TimeDelta delay,
-              bool owner,
-              bool detached);
+              bool owner);
+  // Immediate Executor publication; release omits admission diagnostics.
+  void SubmitDetached(std::shared_ptr<ScheduledTask>& task, bool owner);
   // A common ordering source for owner posts, producer posts and timer rearms.
   // The counter gives unique order; queue locks provide producer publication.
   uint64_t NextSequence();

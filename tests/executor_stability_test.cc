@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/executor.h"
+#include "base/tests/executor_test_support.h"
 #include "base/tests/test_support.h"
 
 #if !defined(_WIN32)
@@ -27,22 +28,11 @@ struct Totals {
   uint64_t cleanups = 0;
 };
 
-template <class Callback>
-void Rejected(Callback&& callback) {
-  bool rejected = false;
-  try {
-    callback();
-  } catch (const std::logic_error&) {
-    rejected = true;
-  }
-  REQUIRE(rejected);
-}
-
 void CheckStopped(base::Executor& executor) {
-  Rejected([&] { executor.Post([] { REQUIRE(false); }); });
-  Rejected([&] { executor.Invoke([] { REQUIRE(false); }); });
+  DebugSubmissionRejected([&] { executor.Post([] { REQUIRE(false); }); });
+  DebugSubmissionRejected([&] { executor.Invoke([] { REQUIRE(false); }); });
 #if BASE_ENABLE_COROUTINES
-  Rejected([&] {
+  DebugSubmissionRejected([&] {
     executor.Spawn([]() -> base::coro::Task<void> {
       REQUIRE(false);
       co_return;

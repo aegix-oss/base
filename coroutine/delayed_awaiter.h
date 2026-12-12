@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "base/check.h"
 #include "base/event_loop.h"
 
 namespace base {
@@ -14,6 +15,7 @@ namespace coro {
 // A leaf awaiter implementing corral's synchronous cancellation protocol.
 // All methods and destruction run on the EventLoop owner. The coroutine frame
 // must keep the loop alive until this wait finishes or is cancelled.
+// Suspension checks thread affinity in debug builds only.
 class DelayedAwaiter {
  public:
   DelayedAwaiter(EventLoop& loop, TimeDelta delay)
@@ -25,9 +27,7 @@ class DelayedAwaiter {
 
   bool await_ready() const noexcept { return false; }
   void await_suspend(corral::Handle continuation) {
-    if (!loop_.IsOnLoopThread()) {
-      throw std::logic_error("coroutine wait requires its EventLoop thread");
-    }
+    BASE_DCHECK(loop_.IsOnLoopThread());
     auto delay = delay_;
     if (deadline_) {
       if (!deadline_->IsInitialized()) {

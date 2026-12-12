@@ -47,12 +47,6 @@ Executor::~Executor() {
        static_cast<const void*>(this));
 }
 
-void Executor::CheckDispatch(bool accepted) {
-  if (!accepted) {
-    throw std::logic_error("Executor EventLoop rejected dispatch");
-  }
-}
-
 void Executor::Start() {
   LOGI("Executor '{}' ({}) Start requested", thread_name_,
        static_cast<const void*>(this));

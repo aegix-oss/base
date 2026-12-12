@@ -35,7 +35,7 @@ StatusOr<std::unique_ptr<TcpSocket>> TcpSocket::Open(
 }
 
 TcpSocket::~TcpSocket() noexcept {
-  CheckThread();
+  BASE_CHECK(owner_ == std::this_thread::get_id());
   BASE_CHECK(closed_ && !NativePending() && !pumping_);
   BASE_CHECK(!connect_ && !accept_ && !receive_once_ && !sends_ && !completed_);
   BASE_CHECK(accepted_ == kInvalidSocketFd && !pump_task_.IsPending());
@@ -232,7 +232,7 @@ Status TcpSocket::ShutdownWrite() {
 }
 
 void TcpSocket::Close() {
-  CheckThread();
+  BASE_CHECK(owner_ == std::this_thread::get_id());
   if (closing_ || closed_) {
     return;
   }
@@ -427,7 +427,7 @@ void TcpSocket::Notify() {
 }
 
 void TcpSocket::Pump() {
-  CheckThread();
+  BASE_DCHECK(owner_ == std::this_thread::get_id());
   if (pumping_) {
     return;
   }

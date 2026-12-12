@@ -131,7 +131,7 @@ base::Status KqueueEventLoop::Initialize() {
 }
 
 base::Status KqueueEventLoop::Wait(Timestamp deadline) {
-  BASE_CHECK(IsOnLoopThread());
+  BASE_DCHECK(IsOnLoopThread());
   if (deadline == Timestamp::Zero() &&
       !native_io_used_.load(std::memory_order_relaxed)) {
     return base::OkStatus();

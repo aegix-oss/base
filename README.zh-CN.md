@@ -250,7 +250,7 @@ int main() {
 }
 ```
 
-示例在等待期间保留 `task` 句柄。延迟到期后，回调打印 `hello from base` 并设置退出标志。构造不绑定线程：在工作线程调用 `Bind()` 成功后才能投递任务；停止生产者、完成 I/O 清理后，在该线程调用 `Close()`。未绑定或已关闭的对象在所有并发访问结束后可由其他线程析构。只允许绑定一次，`CheckOwner()` 仅检查归属，不隐式绑定。
+示例在等待期间保留 `task` 句柄。延迟到期后，回调打印 `hello from base` 并设置退出标志。构造不绑定线程：在工作线程调用 `Bind()` 成功后才能投递任务；停止生产者、完成 I/O 清理后，在该线程调用 `Close()`。未绑定或已关闭的对象在所有并发访问结束后可由其他线程析构。只允许绑定一次，`CheckOwner()` 在 Debug 构建中断言线程归属，不隐式绑定。Release 构建下，定时器及任务的 owner 专属操作、普通 socket I/O 和协程挂起仍要求调用方遵守线程归属约定；关闭、排空和析构检查继续保留。
 
 在应用目录构建：
 
@@ -282,13 +282,13 @@ int main() {
 
 每个 Executor 只能通过 `Start()` 或 `Run(callback)` 启动一次。它持有未绑定的 EventLoop，由实际运行线程绑定和关闭。`Run` 在初始化完成后，由事件循环执行普通或协程入口，并持续驱动直到退出；入口返回不会自动停止循环。`event_loop()` 只能在所属线程访问，退出驱动循环应使用 Executor 的生命周期接口。
 
-`Post`、`Invoke` 和 `Spawn` 要求 `Start()` 已成功，或处于 `Run` 运行期间。启动前及停止后的调用抛出 `std::logic_error`，不再提供启动前暂存队列。`Post` 直接转发到 EventLoop，不获取 Executor 的锁；跨线程队列同步仍由 TaskScheduler 负责。
+`Post`、`Invoke` 和 `Spawn` 要求 `Start()` 已成功，或处于 `Run` 运行期间。Debug 构建中，启动前及停止后的调用抛出 `std::logic_error`，空回调抛出 `std::invalid_argument`；Release 构建省略这些前置条件检查，由调用方保证正确使用。不再提供启动前暂存队列。`Post` 直接转发到 EventLoop，不获取 Executor 的锁；跨线程队列同步仍由 TaskScheduler 负责。
 
 `Stop()` 立即关闭投递，排空已接收的普通任务，并等待协程根任务及其子任务结束；协程等待的定时器也会等待，普通延迟任务则不保证执行。`Shutdown()` 关闭投递，在当前一轮 EventLoop 完成后取消协程；已进入本轮快照的回调仍可能执行，后续轮次的 Executor 普通任务会取消。必要的 EventLoop 完成通知继续处理，直到 Nursery 关闭。取消是协作式的，不支持取消的等待可能延迟退出。两者都不会中断正在执行的回调。`Join()` 只等待结束，不请求退出，也不能在回调中调用。析构执行 `Shutdown()` 并等待退出；需要排空时，应显式调用 `Stop()` 再 `Join()`。
 
-`Post` 保存回调时右值移动一次、左值复制一次，支持 move-only 捕获，并沿用 EventLoop 的右值调用约束；仅提供 `operator() &` 的对象由调用方适配。`Invoke` 同步借用回调，可直接调用的对象不发生复制或移动，修改其内部状态会作用于原对象；const 对象需要非 const 调用时会创建一个局部副本。同线程直接执行，跨线程通过 `packaged_task` 和 `future` 传递结果或异常；原回调的所有权及析构仍归调用方。被取消的同步调用会收到带有 `broken_promise` 的 `std::future_error`。`Post` 回调未捕获的异常会停止循环，并在清理后通过 `Join()` 或 `Run(callback)` 重新抛出。关闭后的投递抛出 `std::logic_error`。
+`Post` 保存回调时右值移动一次、左值复制一次，支持 move-only 捕获，并沿用 EventLoop 的右值调用约束；仅提供 `operator() &` 的对象由调用方适配。`Invoke` 同步借用回调，可直接调用的对象不发生复制或移动，修改其内部状态会作用于原对象；const 对象需要非 const 调用时会创建一个局部副本。同线程直接执行，跨线程通过 `packaged_task` 和 `future` 传递结果或异常；原回调的所有权及析构仍归调用方。被取消的同步调用会收到带有 `broken_promise` 的 `std::future_error`。`Post` 回调未捕获的异常会停止循环，并在清理后通过 `Join()` 或 `Run(callback)` 重新抛出。停止后不得继续投递；使用 Executor 投递接口期间，不得直接停止或关闭其持有的 EventLoop。
 
-`Start`、`Run`、`Join` 和析构须由调用方串行执行。运行期间支持多个生产者并发投递。调用 `Stop`、`Shutdown` 或析构前，必须先停止生产者，并等待所有 `Post/Invoke/Spawn` 调用返回；不要求已投递的异步任务执行完毕。回调主动停止循环或通过未捕获异常退出时，也须遵守这一约定。`running_` 仅拒绝未运行时的调用，不保护与关闭并发的投递。不要在自身回调中销毁 Executor。线程名称设置受操作系统限制；`Run(callback)` 会设置调用线程名称，退出时不恢复。
+`Start`、`Run`、`Join` 和析构须由调用方串行执行。运行期间支持多个生产者并发投递。调用 `Stop`、`Shutdown` 或析构前，必须先停止生产者，并等待所有 `Post/Invoke/Spawn` 调用返回；不要求已投递的异步任务执行完毕。回调主动停止循环或通过未捕获异常退出时，也须遵守这一约定。Debug 的 `running_` 检查仅诊断未运行时的调用，不保护与关闭并发的投递。不要在自身回调中销毁 Executor。线程名称设置受操作系统限制；`Run(callback)` 会设置调用线程名称，退出时不恢复。
 
 Executor 使用现有 logging 模块：Info 记录构造、析构、等待线程退出、启动请求、循环就绪/退出及首次 Stop/Shutdown 请求；Error 记录循环失败。日志包含线程名称和 Executor 地址，需在启动任务前安装 logger 才会输出。
 

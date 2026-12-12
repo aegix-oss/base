@@ -55,7 +55,7 @@ bool Timer::IsSet() const {
   return task_->pending.load();
 }
 Timestamp Timer::deadline() const {
-  // IsSet enforces owner access before reading non-atomic deadline metadata.
+  // IsSet asserts owner access in debug before reading deadline metadata.
   return IsSet() ? task_->deadline : Timestamp::Zero();
 }
 

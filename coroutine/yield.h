@@ -15,10 +15,13 @@
 
 #include <stdexcept>
 
+#include "base/check.h"
 #include "base/event_loop.h"
 
 namespace base {
 namespace coro {
+// Suspend, cancel and destroy on the owner thread. The suspension-time thread
+// assertion is debug-only; release callers must obey the same contract.
 class Yield {
  public:
   explicit Yield(EventLoop& loop) : loop_(loop) {}
@@ -27,9 +30,7 @@ class Yield {
 
   bool await_ready() const noexcept { return false; }
   void await_suspend(corral::Handle continuation) {
-    if (!loop_.IsOnLoopThread()) {
-      throw std::logic_error("coroutine yield requires its EventLoop thread");
-    }
+    BASE_DCHECK(loop_.IsOnLoopThread());
     // Use the EventLoop turn boundary, not corral's immediately drained queue.
     task_ = loop_.PostTask([continuation] { continuation.resume(); });
     if (!task_.IsValid()) {

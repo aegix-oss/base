@@ -70,8 +70,11 @@ class Socket : protected SocketEventListener {
   // Transports must close/drain before their destructor reaches this base.
   ~Socket() noexcept override;
 
-  // Kept inline on every I/O entry; the release-build thread check is retained.
-  void CheckThread() const { BASE_CHECK(owner_ == std::this_thread::get_id()); }
+  // I/O entry points rely on the caller's owner-thread contract. Teardown
+  // checks thread ownership explicitly in every build.
+  void CheckThread() const {
+    BASE_DCHECK(owner_ == std::this_thread::get_id());
+  }
 
   // Initialize an already-owned transport, including an adopted handle. Any
   // failure/exception closes native resources before its destructor runs.

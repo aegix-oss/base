@@ -34,8 +34,9 @@ namespace base {
 // or destruction, stop producers and wait for all submission calls to return;
 // queued asynchronous callbacks need not have finished. A callback must follow
 // the same rule before stopping the loop, including exit by uncaught exception.
-// Never destroy this from its callback. The running flag checks state; it does
-// not protect submissions racing with shutdown.
+// Never destroy this from its callback. Submission preconditions are diagnosed
+// only in debug builds; release callers must obey them. The debug running-state
+// check does not protect submissions racing with shutdown.
 class Executor final {
  public:
   // Optional UTF-8 diagnostic name. Empty preserves the thread's OS name.
@@ -56,29 +57,34 @@ class Executor final {
   static Executor* Current() noexcept { return current_; }
 
   // Asynchronous ordinary work, accepted only after Start succeeds or inside
-  // Run. Before startup and after Stop/Shutdown, throws logic_error. Never runs
-  // inline. No Executor mutex: foreign publications use the scheduler's queue
-  // lock; owner publications need no queue lock. Observe the lifecycle contract
-  // above: this call must finish before another thread starts closing the loop.
-  // The concrete callable is stored once: an rvalue moves once, an lvalue
-  // copies once. Invoked as an rvalue, matching EventLoop; supports move-only
-  // captures. The running path adds no callable wrapper/allocation. Empty
-  // function pointers/std::function throw invalid_argument. Admission after
-  // Stop/Shutdown throws logic_error. Keep this alive throughout submission.
-  // An uncaught callback exception requests shutdown and is rethrown by Join
-  // (worker mode) or Run, after owner-thread cleanup.
+  // Run. Debug diagnoses submissions before startup/after Stop/Shutdown with
+  // logic_error; release requires valid admission and a nonempty callback.
+  // Never runs inline. No Executor mutex: foreign publications use the
+  // scheduler's queue lock; owner publications need no queue lock. Observe the
+  // lifecycle contract above: this call must finish before another thread
+  // starts closing the loop. The concrete callable is stored once: an rvalue
+  // moves once, an lvalue copies once. Invoked as an rvalue, matching
+  // EventLoop; supports move-only captures. The running path adds no callable
+  // wrapper/allocation. Empty function pointers/std::function throw
+  // invalid_argument in debug only. Keep this alive throughout submission. Do
+  // not directly stop/close the owned EventLoop while using Executor submission
+  // APIs. An uncaught callback exception requests shutdown and is rethrown by
+  // Join (worker mode) or Run, after owner-thread cleanup.
   template <class Callback>
     requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
              std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
   void Post(Callback&& callback) {
+#ifndef NDEBUG
     CheckCallback(callback);
     CheckRunning();
-    CheckDispatch(loop_->PostExecutorTask(std::forward<Callback>(callback),
-                                          &run_callbacks_));
+#endif
+    loop_->PostExecutorTask(std::forward<Callback>(callback), &run_callbacks_);
   }
 
   void Post(std::nullptr_t) {
+#ifndef NDEBUG
     throw std::invalid_argument("empty Executor callback");
+#endif
   }
 
 #if BASE_ENABLE_COROUTINES
@@ -93,7 +99,9 @@ class Executor final {
                                                   std::decay_t<Args>...>,
                              void>)
   void Spawn(Function&& function, Args&&... args) {
+#ifndef NDEBUG
     CheckCallback(function);
+#endif
     Post([this, function = std::forward<Function>(function),
           arguments = std::tuple<std::decay_t<Args>...>(
               std::forward<Args>(args)...)]() mutable {
@@ -127,15 +135,18 @@ class Executor final {
   // waits for the result/exception. Supports void, references and move-only
   // results. Never hold a lock needed by the callback while waiting.
   // Exceptions thrown by an invoked callable propagate to its caller, not the
-  // driver. Finish foreign Invoke calls before requesting shutdown.
+  // driver. Finish foreign Invoke calls before requesting shutdown. Admission
+  // and nonempty-callback diagnostics are debug-only, as for Post.
   template <class Callback>
     requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
              std::is_invocable_v<std::decay_t<Callback>&>)
   auto Invoke(Callback&& callback)
       -> std::invoke_result_t<std::decay_t<Callback>&> {
-    // Reject before allocating a node/future or copying the callback.
+    // Debug rejects misuse before allocating or copying the callback.
+#ifndef NDEBUG
     CheckRunning();
     CheckCallback(callback);
+#endif
     using F = std::decay_t<Callback>;
     using R = std::invoke_result_t<F&>;
     auto call = [&callback]() -> R {
@@ -151,7 +162,7 @@ class Executor final {
     }
     std::packaged_task<R()> task(std::move(call));
     auto result = task.get_future();
-    CheckDispatch(loop_->PostExecutorTask(std::move(task), &run_callbacks_));
+    loop_->PostExecutorTask(std::move(task), &run_callbacks_);
     return result.get();
   }
 
@@ -241,7 +252,6 @@ class Executor final {
     }
   }
 
-  static void CheckDispatch(bool accepted);
   // Synchronous type-erased borrow of Run's entry; valid until Drive returns.
   void RunCurrent(void (*entry)(void*), void* context);
   // Bind, publish readiness, drive and close on this thread. A null entry is

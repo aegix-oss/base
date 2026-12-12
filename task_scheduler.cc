@@ -24,7 +24,7 @@ void TaskScheduler::Bind() {
 }
 
 void TaskScheduler::Close() {
-  CheckOwner();
+  BASE_CHECK(IsOwner());
   if (closed_) {
     return;
   }
@@ -108,8 +108,8 @@ void TaskScheduler::Cancel(ScheduledTask& task) {
 }
 
 uint64_t TaskScheduler::BeginTurn() {
-  CheckOwner();
-  BASE_CHECK(owner_task_batch_.empty() && submitted_task_batch_.empty());
+  BASE_DCHECK(IsOwner());
+  BASE_DCHECK(owner_task_batch_.empty() && submitted_task_batch_.empty());
   uint64_t cutoff = sequence();
   if (!submissions_pending_.load(std::memory_order_relaxed)) {
     // A producer announces ingress before allocating its sequence. The release
@@ -140,7 +140,7 @@ uint64_t TaskScheduler::BeginTurn() {
 }
 
 bool TaskScheduler::RunTasks() {
-  CheckOwner();
+  BASE_DCHECK(IsOwner());
   auto owner = owner_task_batch_.begin();
   auto producer = submitted_task_batch_.begin();
   const auto owner_end = owner_task_batch_.end();
@@ -172,7 +172,7 @@ bool TaskScheduler::RunTasks() {
 }
 
 void TaskScheduler::RunTasksAfterWait() {
-  CheckOwner();
+  BASE_DCHECK(IsOwner());
   if (!owner_tasks_.empty() ||
       !submissions_pending_.load(std::memory_order_acquire)) {
     return;
@@ -184,7 +184,7 @@ void TaskScheduler::RunTasksAfterWait() {
 void TaskScheduler::TakeReady(Timestamp now,
                               uint64_t cutoff,
                               std::vector<ReadyTask>& ready) {
-  CheckOwner();
+  BASE_DCHECK(IsOwner());
   ready.clear();
   deferred_.clear();
   if (!heap_.empty() && !latest_deadline_.IsInfinite() &&
@@ -260,7 +260,7 @@ Timestamp TaskScheduler::NextDeadline() const {
 }
 
 void TaskScheduler::Stop() {
-  CheckOwner();
+  BASE_CHECK(IsOwner());
   std::vector<std::shared_ptr<ScheduledTask>> cancel;
   {
     std::lock_guard<std::mutex> lock(submissions_mutex_);
@@ -294,14 +294,9 @@ void TaskScheduler::Stop() {
   owner_tasks_.clear();
 }
 
-void TaskScheduler::CheckOwner() const {
-  BASE_CHECK(IsOwner());
-}
-
 bool TaskScheduler::Submit(std::shared_ptr<ScheduledTask>& task,
                            base::TimeDelta delay,
-                           bool owner,
-                           bool detached) {
+                           bool owner) {
   if (!accepting()) {
     return false;
   }
@@ -310,19 +305,15 @@ bool TaskScheduler::Submit(std::shared_ptr<ScheduledTask>& task,
   // hot path. Timed tasks take their deadline before publication/lock waiting.
   task->deadline =
       immediate ? Timestamp::Zero() : clock_.Now().SaturatingAdd(delay);
-  // Detached tasks never expose a handle that can outlive the scheduler. Their
-  // queue already owns them, and the allocator retains its own cache lifetime.
-  // Only cancellable tasks need the scheduler link used by surviving handles.
-  if (!detached) {
-    task->lifetime = lifetime_;
-  }
+  // Cancellable handles can outlive the scheduler and need its lifetime link.
+  task->lifetime = lifetime_;
   if (owner) {
     task->sequence = NextSequence();
     task->pending.store(true, std::memory_order_release);
     if (immediate) {
-      owner_tasks_.push_back(detached ? std::move(task) : task);
+      owner_tasks_.push_back(task);
     } else {
-      Insert(detached ? std::move(task) : task);
+      Insert(task);
     }
   } else {
     std::lock_guard<std::mutex> lock(submissions_mutex_);
@@ -340,9 +331,33 @@ bool TaskScheduler::Submit(std::shared_ptr<ScheduledTask>& task,
     task->sequence = NextSequence();
     task->pending.store(true, std::memory_order_release);
     auto& submissions = immediate ? submitted_tasks_ : submitted_delayed_tasks_;
-    submissions.push_back(detached ? std::move(task) : task);
+    submissions.push_back(task);
   }
   return true;
+}
+
+void TaskScheduler::SubmitDetached(std::shared_ptr<ScheduledTask>& task,
+                                   bool owner) {
+  task->deadline = Timestamp::Zero();
+  if (owner) {
+    task->sequence = NextSequence();
+    task->pending.store(true, std::memory_order_release);
+    owner_tasks_.push_back(std::move(task));
+  } else {
+    std::lock_guard<std::mutex> lock(submissions_mutex_);
+#ifndef NDEBUG
+    if (!accepting()) {
+      throw std::logic_error("Executor EventLoop rejected dispatch");
+    }
+#endif
+    // Match Submit's ingress-hint/sequence publication ordering. The caller
+    // guarantees this publication finishes before Stop or Close begins.
+    submissions_pending_.store(true, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    task->sequence = NextSequence();
+    task->pending.store(true, std::memory_order_release);
+    submitted_tasks_.push_back(std::move(task));
+  }
 }
 
 uint64_t TaskScheduler::NextSequence() {

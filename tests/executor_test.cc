@@ -8,8 +8,8 @@
 #include <thread>
 #include <vector>
 
-#include "base/tests/test_support.h"
 #include "base/tests/executor_test_support.h"
+#include "base/tests/test_support.h"
 #include "base/thread_utils.h"
 
 #if defined(_WIN32)
@@ -128,7 +128,7 @@ void CurrentThread() {
       LogicError([&] { executor.Join(); });
       executor.event_loop().PostTask([&] { native_ran = true; }).Detach();
       executor.Stop();
-      LogicError([&] { executor.Invoke([] {}); });
+      DebugSubmissionRejected([&] { executor.Invoke([] {}); });
       ran = true;
     });
   });
@@ -137,16 +137,16 @@ void CurrentThread() {
   REQUIRE(!executor.IsCurrent());
   executor.Join();
   LogicError([&] { executor.Start(); });
-  LogicError([&] { executor.Post([] {}); });
+  DebugSubmissionRejected([&] { executor.Post([] {}); });
   LogicError([&] { (void)executor.event_loop(); });
 }
 
 void WorkerThread() {
   base::Executor executor("base-executor");
   Counts rejected;
-  LogicError([&] { executor.Invoke(Callback(rejected)); });
+  DebugSubmissionRejected([&] { executor.Invoke(Callback(rejected)); });
   REQUIRE(rejected.moves == 0 && rejected.copies == 0 && rejected.calls == 0);
-  LogicError([&] { executor.Invoke([] {}); });
+  DebugSubmissionRejected([&] { executor.Invoke([] {}); });
   LogicError([&] { (void)executor.event_loop(); });
   std::promise<std::thread::id> identity;
   auto identity_result = identity.get_future();
@@ -218,8 +218,8 @@ void WorkerThread() {
   executor.Join();
   executor.Join();
   REQUIRE(!delayed_ran && delayed_capture.expired());
-  LogicError([&] { executor.Invoke([] {}); });
-  LogicError([&] { executor.Invoke(Callback(rejected)); });
+  DebugSubmissionRejected([&] { executor.Invoke([] {}); });
+  DebugSubmissionRejected([&] { executor.Invoke(Callback(rejected)); });
   REQUIRE(rejected.moves == 0 && rejected.copies == 0 && rejected.calls == 0);
 }
 
@@ -227,7 +227,8 @@ void DirectEventLoopOrder() {
   for (bool current : {true, false}) {
     base::Executor executor;
     std::vector<int> order;
-    LogicError([&] { executor.Invoke([&] { order.push_back(0); }); });
+    DebugSubmissionRejected(
+        [&] { executor.Invoke([&] { order.push_back(0); }); });
     auto entry = [&] {
       executor.Post([&] { order.push_back(1); });
       executor.Post([&] {
@@ -274,8 +275,8 @@ void DrainConcurrentProducers() {
   }
   REQUIRE(accepted == 4000);
   executor.Stop();
-  LogicError([&] { executor.Post([] {}); });
-  LogicError([&] { executor.Invoke([] {}); });
+  DebugSubmissionRejected([&] { executor.Post([] {}); });
+  DebugSubmissionRejected([&] { executor.Invoke([] {}); });
   release.set_value();
   executor.Join();
   REQUIRE(executed == accepted);
@@ -310,8 +311,8 @@ void ImmediateShutdown() {
   }
   executor.Shutdown();
   executor.Shutdown();
-  LogicError([&] { executor.Post([] {}); });
-  LogicError([&] { executor.Invoke([] {}); });
+  DebugSubmissionRejected([&] { executor.Post([] {}); });
+  DebugSubmissionRejected([&] { executor.Invoke([] {}); });
   release.set_value();
   executor.Join();
   REQUIRE(executed == 0 && destroyed_on_owner);
@@ -320,6 +321,7 @@ void ImmediateShutdown() {
 void LifecycleAndErrors() {
   {
     base::Executor executor;
+#ifndef NDEBUG
     std::function<void()> empty;
     try {
       executor.Post(empty);
@@ -331,8 +333,9 @@ void LifecycleAndErrors() {
       REQUIRE(false);
     } catch (const std::invalid_argument&) {
     }
+#endif
     int ran = 0;
-    LogicError([&] { executor.Post([&] { ++ran; }); });
+    DebugSubmissionRejected([&] { executor.Post([&] { ++ran; }); });
     executor.Stop();
     LogicError([&] { executor.Start(); });
     LogicError([&] { executor.Run([] {}); });
@@ -342,7 +345,7 @@ void LifecycleAndErrors() {
     base::Executor executor;
     auto owned = std::make_shared<int>(1);
     std::weak_ptr<int> weak = owned;
-    LogicError([&] { executor.Post([owned] {}); });
+    DebugSubmissionRejected([&] { executor.Post([owned] {}); });
     owned.reset();
     executor.Shutdown();
     REQUIRE(weak.expired());
@@ -488,7 +491,7 @@ void IdleControlRequests() {
 void RunEntry() {
   base::Executor executor;
   Counts rejected;
-  LogicError([&] { executor.Post(PostCallback(rejected)); });
+  DebugSubmissionRejected([&] { executor.Post(PostCallback(rejected)); });
   REQUIRE(rejected.moves == 0 && rejected.calls == 0);
   const auto caller = std::this_thread::get_id();
   bool ran = false, posted = false;

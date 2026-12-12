@@ -5,9 +5,29 @@
 #include <utility>
 
 #include "base/executor.h"
+#include "base/tests/test_support.h"
 
-// Let an entry stop the worker or throw only after its producer's Post returned.
-// Join remains with the caller so tests can check driver exception propagation.
+// Invalid Executor submissions are outside the release contract. Exercise
+// their diagnostic behavior only in debug; never run the invalid operation
+// with NDEBUG (in particular, an invalid Invoke must not block the test).
+template <class Callback>
+void DebugSubmissionRejected(Callback&& callback) {
+#ifndef NDEBUG
+  bool rejected = false;
+  try {
+    callback();
+  } catch (const std::logic_error&) {
+    rejected = true;
+  }
+  REQUIRE(rejected);
+#else
+  (void)callback;
+#endif
+}
+
+// Let an entry stop the worker or throw only after its producer's Post
+// returned. Join remains with the caller so tests can check driver exception
+// propagation.
 template <class Callback>
 void RunOnWorker(base::Executor& executor, Callback&& callback) {
   std::promise<void> submitted;

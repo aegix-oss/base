@@ -17,6 +17,8 @@ struct ScheduledTask;
 class EventLoop;
 
 // Owner-thread-only, reusable, one-shot timer. Not automatically periodic.
+// Thread-affinity assertions on ordinary operations are debug-only; callers
+// must still obey the owner-thread contract in release builds.
 // SetDeadline reuses the same scheduling node. In callback mode, the callback
 // may rearm or destroy its Timer. A Timer may outlive the loop but cannot
 // schedule after loop Close; active coroutine waits must finish before Close.

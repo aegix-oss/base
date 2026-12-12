@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -276,20 +277,20 @@ class EventLoop {
   friend class Executor;
   // Executor can discard its ordinary submissions while the same EventLoop
   // continues to service coroutine cancellation/I/O completion callbacks.
+  // Executor's caller guarantees valid admission; debug diagnoses misuse.
   template <class Callback>
-  bool PostExecutorTask(Callback&& callback, const bool* run_allowed) {
+  void PostExecutorTask(Callback&& callback, const bool* run_allowed) {
+#ifndef NDEBUG
     if (!IsBound()) {
-      internal::DiscardCallback(std::forward<Callback>(callback));
-      return false;
+      throw std::logic_error("Executor EventLoop is not bound");
     }
-    if (!scheduler_.PostDetached(std::forward<Callback>(callback),
-                                 run_allowed)) {
-      return false;
-    }
-    if (!IsOnLoopThread()) {
+#endif
+    const bool owner = scheduler_.IsOwner();
+    scheduler_.PostDetached(std::forward<Callback>(callback), run_allowed,
+                            owner);
+    if (!owner) {
       WakeUp();
     }
-    return true;
   }
   ScopedTask RejectEmptyTask();
   Status ValidateTimer(bool empty);

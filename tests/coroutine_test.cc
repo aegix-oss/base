@@ -12,8 +12,8 @@ namespace coro = base::coro;
 #include <thread>
 #include <vector>
 
-#include "base/tests/test_support.h"
 #include "base/tests/executor_test_support.h"
+#include "base/tests/test_support.h"
 
 using namespace std::chrono_literals;
 using base::TimeDelta;
@@ -108,7 +108,8 @@ void Basics(bool current_thread) {
   executor.Join();
   REQUIRE(done);
   REQUIRE((order == std::vector<int>{1, 2, 3}));
-  LogicError([&] { executor.Spawn([]() -> coro::Task<void> { co_return; }); });
+  DebugSubmissionRejected(
+      [&] { executor.Spawn([]() -> coro::Task<void> { co_return; }); });
 }
 
 coro::Task<void> LongWait(base::Executor& executor,
@@ -284,9 +285,8 @@ void Boundaries() {
   base::Executor cancelled;
   auto value = std::make_shared<int>(1);
   std::weak_ptr<int> weak = value;
-  LogicError([&] {
-    cancelled.Spawn([value]() -> coro::Task<void> { co_return; });
-  });
+  DebugSubmissionRejected(
+      [&] { cancelled.Spawn([value]() -> coro::Task<void> { co_return; }); });
   value.reset();
   cancelled.Shutdown();
   REQUIRE(weak.expired());

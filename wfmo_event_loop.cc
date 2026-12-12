@@ -80,7 +80,7 @@ base::Status WfmoEventLoop::Initialize() {
 }
 
 base::Status WfmoEventLoop::Wait(Timestamp deadline) {
-  BASE_CHECK(IsOnLoopThread());
+  BASE_DCHECK(IsOnLoopThread());
   RebuildWaitHandles();
   const bool poll_socket = socket_ready_streak_ == 2;
   const bool finite = deadline != Timestamp::Zero() && !deadline.IsInfinite();

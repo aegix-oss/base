@@ -78,7 +78,7 @@ StatusOr<std::unique_ptr<UdpSocket>> UdpSocket::Open(
 }
 
 UdpSocket::~UdpSocket() noexcept {
-  CheckThread();
+  BASE_CHECK(owner_ == std::this_thread::get_id());
   BASE_CHECK(closed_ && fd_ == kInvalidSocketFd && !NativePending());
   BASE_CHECK(!dispatch_depth_ && !sends_ && !completed_ && !receive_once_);
   BASE_CHECK(!close_callback_ && !pump_task_.IsPending() &&
@@ -113,7 +113,7 @@ DatagramSendResult UdpSocket::Send(const Datagram& packet) {
     return result;
   }
   const auto sent = TrySend(packet, 0, false);
-  BASE_CHECK(sent.kind != IoResult::kPending);
+  BASE_DCHECK(sent.kind != IoResult::kPending);
   result.native_error = sent.error;
   result.status = SocketError(sent.error, "UDP send");
   if (result.status.ok()) {
@@ -174,7 +174,7 @@ void UdpSocket::StopReceive() {
 }
 
 void UdpSocket::Close() {
-  CheckThread();
+  BASE_CHECK(owner_ == std::this_thread::get_id());
   if (closing_ || closed_) {
     return;
   }
@@ -301,7 +301,7 @@ Status UdpSocket::SubmitSingle(const Datagram& packet,
       EnqueueSend(std::move(operation), token, true);
       return {};
     }
-    BASE_CHECK(result.kind == IoResult::kBlocked);
+    BASE_DCHECK(result.kind == IoResult::kBlocked);
     BlockSend(result.error);
   }
   operation->packet = packet;
@@ -411,7 +411,7 @@ void UdpSocket::Notify() {
 }
 
 void UdpSocket::Pump() {
-  CheckThread();
+  BASE_DCHECK(owner_ == std::this_thread::get_id());
   if (pumping_) {
     return;
   }

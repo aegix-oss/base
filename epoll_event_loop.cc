@@ -203,7 +203,7 @@ base::Status EpollEventLoop::Initialize() {
 }
 
 base::Status EpollEventLoop::Wait(Timestamp deadline) {
-  BASE_CHECK(IsOnLoopThread());
+  BASE_DCHECK(IsOnLoopThread());
   if (deadline == Timestamp::Zero() &&
       !native_io_used_.load(std::memory_order_relaxed)) {
     // Scheduler queues and deadlines are checked by RunOnce itself. Leave any

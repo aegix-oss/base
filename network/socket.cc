@@ -58,7 +58,7 @@ Socket::Socket(EventLoop& loop, const SocketOptions& options)
 }
 
 Socket::~Socket() noexcept {
-  CheckThread();
+  BASE_CHECK(owner_ == std::this_thread::get_id());
   BASE_CHECK(closed_ && fd_ == kInvalidSocketFd && !registered_ &&
              !close_callback_);
 #ifdef _WIN32

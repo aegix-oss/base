@@ -253,7 +253,7 @@ base::Status IocpEventLoop::Initialize() {
 }
 
 base::Status IocpEventLoop::Wait(Timestamp deadline) {
-  BASE_CHECK(IsOnLoopThread());
+  BASE_DCHECK(IsOnLoopThread());
   socket_status_ = base::OkStatus();
   const bool finite = deadline != Timestamp::Zero() && !deadline.IsInfinite();
   int64_t remaining_us =
