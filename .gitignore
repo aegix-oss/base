@@ -30,8 +30,7 @@ third_party/vcpkg/
 third_party/vcpkg-win64/
 third_party/vcpkg-android64/
 
-# shim
-shim-xrouter/lib/
-
 tmp/
 FlameGraph/
+
+/docs/validation/
