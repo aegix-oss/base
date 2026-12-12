@@ -42,7 +42,7 @@ add_library(base STATIC
   check.cc
   event_loop.cc
   executor.cc
-  scoped_task.cc
+  task.cc
   logging.cc
   status.cc
   network/dns_resolver.cc

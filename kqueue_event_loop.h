@@ -67,6 +67,9 @@ class KqueueEventLoop final : public EventLoop {
   std::atomic<bool> wake_pending_{false};
   Notification wake_;
   int port_ = -1;
+  // Once native I/O is registered, or the handle is exposed to an adapter,
+  // always poll it. A task-only loop has only our coalesced wake to consume.
+  mutable std::atomic<bool> native_io_used_{false};
 
  private:
   struct SocketWatch {

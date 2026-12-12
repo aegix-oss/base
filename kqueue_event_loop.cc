@@ -35,6 +35,7 @@ KqueueEventLoop::~KqueueEventLoop() {
 }
 
 NativeHandle KqueueEventLoop::native_handle() const {
+  native_io_used_.store(true, std::memory_order_relaxed);
   return port_;
 }
 
@@ -47,6 +48,7 @@ base::Status KqueueEventLoop::Register(int fd,
                                        uint16_t flags,
                                        NativeCompletion& completion) {
   BASE_CHECK(IsOnLoopThread());
+  native_io_used_.store(true, std::memory_order_relaxed);
   if (!completion.callback) {
     BASE_LOG_EVERY_N_SEC(
         Warning, 5, "KqueueEventLoop rejected empty completion callback: fd={}",
@@ -119,6 +121,10 @@ base::Status KqueueEventLoop::Initialize() {
 
 base::Status KqueueEventLoop::Wait(Timestamp deadline) {
   BASE_CHECK(IsOnLoopThread());
+  if (deadline == Timestamp::Zero() &&
+      !native_io_used_.load(std::memory_order_relaxed)) {
+    return base::OkStatus();
+  }
   struct kevent events[64];
   const bool infinite = deadline.IsInfinite();
   const bool poll = deadline == Timestamp::Zero();

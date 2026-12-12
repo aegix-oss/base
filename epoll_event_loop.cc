@@ -20,7 +20,9 @@
 namespace base {
 namespace {
 #if defined(BASE_HAVE_EPOLL_PWAIT2) || defined(BASE_HAVE_EPOLL_PWAIT2_SYSCALL)
-int PreciseWait(int port, epoll_event* events, int count,
+int PreciseWait(int port,
+                epoll_event* events,
+                int count,
                 const timespec* timeout) {
 #if defined(BASE_HAVE_EPOLL_PWAIT2)
   return epoll_pwait2(port, events, count, timeout, nullptr);
@@ -84,18 +86,24 @@ EpollEventLoop::~EpollEventLoop() {
   }
 }
 
-NativeHandle EpollEventLoop::native_handle() const { return port_; }
+NativeHandle EpollEventLoop::native_handle() const {
+  native_io_used_.store(true, std::memory_order_relaxed);
+  return port_;
+}
 
 const char* EpollEventLoop::wait_mechanism() const {
   return precise_wait_ ? "epoll_pwait2" : "epoll + one-shot timerfd";
 }
 
-base::Status EpollEventLoop::Register(int fd, uint32_t events,
+base::Status EpollEventLoop::Register(int fd,
+                                      uint32_t events,
                                       NativeCompletion& completion) {
+  native_io_used_.store(true, std::memory_order_relaxed);
   return UpdateRegistration(EPOLL_CTL_ADD, fd, events, completion);
 }
 
-base::Status EpollEventLoop::Modify(int fd, uint32_t events,
+base::Status EpollEventLoop::Modify(int fd,
+                                    uint32_t events,
                                     NativeCompletion& completion) {
   return UpdateRegistration(EPOLL_CTL_MOD, fd, events, completion);
 }
@@ -140,8 +148,8 @@ base::Status EpollEventLoop::Initialize() {
   if (wake_.completion.fd < 0) {
     return SystemError("eventfd");
   }
-  auto status =
-      Register(wake_.completion.fd, EPOLLIN | EPOLLET, wake_.completion);
+  auto status = UpdateRegistration(EPOLL_CTL_ADD, wake_.completion.fd,
+                                   EPOLLIN | EPOLLET, wake_.completion);
   if (!status.ok()) {
     return status;
   }
@@ -175,13 +183,20 @@ base::Status EpollEventLoop::Initialize() {
     if (timer_.completion.fd < 0) {
       return SystemError("timerfd_create");
     }
-    return Register(timer_.completion.fd, EPOLLIN | EPOLLET, timer_.completion);
+    return UpdateRegistration(EPOLL_CTL_ADD, timer_.completion.fd,
+                              EPOLLIN | EPOLLET, timer_.completion);
   }
   return base::OkStatus();
 }
 
 base::Status EpollEventLoop::Wait(Timestamp deadline) {
   BASE_CHECK(IsOnLoopThread());
+  if (deadline == Timestamp::Zero() &&
+      !native_io_used_.load(std::memory_order_relaxed)) {
+    // Scheduler queues and deadlines are checked by RunOnce itself. Leave any
+    // coalesced wake pending; the next blocking wait will consume it normally.
+    return base::OkStatus();
+  }
   epoll_event events[64];
   int count;
   for (;;) {
@@ -247,7 +262,8 @@ base::Status EpollEventLoop::Wait(Timestamp deadline) {
   return status;
 }
 
-base::Status EpollEventLoop::UpdateRegistration(int operation, int fd,
+base::Status EpollEventLoop::UpdateRegistration(int operation,
+                                                int fd,
                                                 uint32_t events,
                                                 NativeCompletion& completion) {
   BASE_CHECK(IsOnLoopThread());
@@ -285,7 +301,8 @@ void EpollEventLoop::OnTimer(NativeCompletionEvent* event) {
   timer->loop->timer_expired_ = true;
 }
 
-base::Status EpollEventLoop::AddSocketWatch(SocketFd fd, uint64_t id,
+base::Status EpollEventLoop::AddSocketWatch(SocketFd fd,
+                                            uint64_t id,
                                             SocketEventMask events) {
   auto watch = std::make_unique<SocketWatch>();
   watch->completion.callback = OnSocketReady;

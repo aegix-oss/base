@@ -8,75 +8,6 @@
 
 namespace base {
 namespace internal {
-
-TaskAllocationCache::~TaskAllocationCache() {
-  while (free_) {
-    auto* block = free_;
-    free_ = block->next;
-    ::operator delete(block, std::align_val_t(block_alignment_));
-  }
-}
-
-void* TaskAllocationCache::Allocate(size_t size, size_t alignment) {
-  if (std::this_thread::get_id() == owner_ && caching_) {
-    if (block_size_ == 0 && size >= sizeof(FreeBlock) && size <= 1024 &&
-        alignment >= alignof(FreeBlock)) {
-      block_size_ = size;
-      block_alignment_ = alignment;
-    }
-    if (size == block_size_ && alignment == block_alignment_ && free_) {
-      auto* block = free_;
-      free_ = block->next;
-      cached_bytes_ -= size;
-      return block;
-    }
-  }
-  void* block = ::operator new(size, std::align_val_t(alignment));
-  // Retain only after allocation succeeds. The posting scheduler owns a
-  // reference throughout Allocate, including an allocation-failure unwind.
-  references_.fetch_add(1, std::memory_order_relaxed);
-  return block;
-}
-
-void TaskAllocationCache::Deallocate(void* block,
-                                     size_t size,
-                                     size_t alignment) {
-  if (std::this_thread::get_id() == owner_ && caching_) {
-    constexpr size_t max_cached_bytes = 1024 * 1024;
-    if (size == block_size_ && alignment == block_alignment_ &&
-        cached_bytes_ + size <= max_cached_bytes) {
-      free_ = new (block) FreeBlock{free_};
-      cached_bytes_ += size;
-      return;
-    }
-  }
-  ::operator delete(block, std::align_val_t(alignment));
-  // Last operation: Release can destroy this cache and its retained blocks.
-  Release();
-}
-
-void TaskAllocationCache::StopCaching() {
-  BASE_CHECK(std::this_thread::get_id() == owner_);
-  caching_ = false;
-  while (free_) {
-    auto* block = free_;
-    free_ = block->next;
-    ::operator delete(block, std::align_val_t(block_alignment_));
-    Release();
-  }
-  cached_bytes_ = 0;
-}
-
-void TaskAllocationCache::Release() {
-  if (references_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-    delete this;
-  }
-}
-
-SchedulerLifetime::~SchedulerLifetime() {
-  delayed_allocations->Release();
-}
-
 TaskScheduler::TaskScheduler(const Clock& clock)
     : clock_(clock), lifetime_(std::make_shared<SchedulerLifetime>()) {
   lifetime_->owner = std::this_thread::get_id();
@@ -356,8 +287,13 @@ bool TaskScheduler::Submit(std::shared_ptr<ScheduledTask>& task,
   // hot path. Timed tasks take their deadline before publication/lock waiting.
   task->deadline =
       immediate ? Timestamp::Zero() : clock_.Now().SaturatingAdd(delay);
-  if (owner) {
+  // Detached tasks never expose a handle that can outlive the scheduler. Their
+  // queue already owns them, and the allocator retains its own cache lifetime.
+  // Only cancellable tasks need the scheduler link used by surviving handles.
+  if (!detached) {
     task->lifetime = lifetime_;
+  }
+  if (owner) {
     task->sequence = NextSequence();
     task->pending.store(true, std::memory_order_release);
     if (immediate) {
@@ -372,7 +308,6 @@ bool TaskScheduler::Submit(std::shared_ptr<ScheduledTask>& task,
     if (!accepting()) {
       return false;
     }
-    task->lifetime = lifetime_;
     // Publish the ingress hint before the ordering key, not after the vector
     // push. BeginTurn can then avoid the mutex when its cutoff includes no
     // outstanding producer. The mutex still publishes all task/vector fields;

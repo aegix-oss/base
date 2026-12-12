@@ -84,6 +84,10 @@ class EpollEventLoop final : public EventLoop {
   int port_ = -1;
   bool precise_wait_ = false;
   Notification timer_;
+  // Sticky after native registration or handle exposure. Without either, only
+  // our wake/timer descriptors exist and a zero-time poll has no user I/O to
+  // deliver. Handle exposure disables this shortcut for unmanaged adapters.
+  mutable std::atomic<bool> native_io_used_{false};
 
  private:
   struct SocketWatch {
