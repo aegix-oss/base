@@ -1,6 +1,6 @@
-#include "base/examples/net/example_runner.h"
-#include "base/examples/net/udp_client.h"
-#include "base/examples/net/udp_server.h"
+#include "base/examples/network/example_runner.h"
+#include "base/examples/network/udp_client.h"
+#include "base/examples/network/udp_server.h"
 
 int main() {
   return base::examples::RunLocal<base::examples::UdpServer,

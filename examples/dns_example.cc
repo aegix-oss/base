@@ -3,7 +3,7 @@
 #include <string>
 
 #include "base/executor.h"
-#include "base/net/dns_resolver.h"
+#include "base/network/dns_resolver.h"
 
 namespace {
 int Print(const base::DnsResolver::Result& result) {

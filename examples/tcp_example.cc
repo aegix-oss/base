@@ -1,6 +1,6 @@
-#include "base/examples/net/example_runner.h"
-#include "base/examples/net/tcp_client.h"
-#include "base/examples/net/tcp_server.h"
+#include "base/examples/network/example_runner.h"
+#include "base/examples/network/tcp_client.h"
+#include "base/examples/network/tcp_server.h"
 
 int main() {
   return base::examples::RunLocal<base::examples::TcpServer,

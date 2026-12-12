@@ -2,7 +2,7 @@
 #include "base/check.h"
 #include "base/examples/console_logger.h"
 #include "base/executor.h"
-#include "base/net/udp_socket.h"
+#include "base/network/udp_socket.h"
 #include "rquic/quiche/socket.h"
 #if BASE_UDP_HAS_MSQUIC
 #include "base/benchmarks/udp_msquic_adapter.h"

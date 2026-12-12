@@ -7,7 +7,7 @@
 ## Features
 
 - Watch sockets for readiness using IOCP (default) or WFMO on Windows, epoll on Linux and Android, and kqueue on macOS.
-- Use `net/udp_socket.h` and `net/tcp_socket.h` for callback or coroutine I/O on the owning Executor. TCP supports connect, accept, stream transfer and half-close; UDP supports datagrams and capability-based batching.
+- Use `network/udp_socket.h` and `network/tcp_socket.h` for callback or coroutine I/O on the owning Executor. TCP supports connect, accept, stream transfer and half-close; UDP supports datagrams and capability-based batching.
 - Drive an EventLoop with `Executor`, either on the calling thread or on a named worker, using asynchronous `Post()` and synchronous `Invoke()`.
 - Use `base::coro` tasks through `Executor::Spawn()`, `WaitFor()`, `WaitUntil()` and `Yield()`. Coroutine support is enabled by default.
 - Schedule immediate or delayed work with `PostTask()` and `PostDelayedTask()`. The returned `ScopedTask` cancels pending work when destroyed. Keep it on the loop thread for cancellation, or call `Detach()` to let the task run independently of the handle.
@@ -52,7 +52,7 @@ See [EventLoop's contract](event_loop.h), [the scheduler](task_scheduler.h) and 
 
 ### Design
 
-`TcpSocket` and `UdpSocket` are concrete transports built on [Socket](net/socket.h). The common layer manages owner-thread checks, native handles, binding, addresses, options, capabilities and close notifications. Each transport owns its I/O state machine, queues, receive storage and cancellation rules. Callback APIs and coroutine awaiters use the same transport operations, backpressure and native I/O; selecting an API does not create a second scheduler or worker.
+`TcpSocket` and `UdpSocket` are concrete transports built on [Socket](network/socket.h). The common layer manages owner-thread checks, native handles, binding, addresses, options, capabilities and close notifications. Each transport owns its I/O state machine, queues, receive storage and cancellation rules. Callback APIs and coroutine awaiters use the same transport operations, backpressure and native I/O; selecting an API does not create a second scheduler or worker.
 
 Open and operate sockets on their Executor's thread, entering it through `Post`, `Invoke` or `Spawn` when needed. POSIX backends use nonblocking syscalls and readiness notifications. Windows can use overlapped IOCP operations or the selected loop's readiness path. Queued operations deliver callbacks/continuations later on the owner thread, even when native I/O completes immediately. Admission status and eventual completion are separate results. UDP also provides an immediate nonblocking `Send(packet)` overload.
 
@@ -67,13 +67,19 @@ Each socket has a fixed 65,535-byte receive buffer. Receive results borrow that 
 | UDP | Immediate or queued datagrams, ordered send batches with per-packet results, receive batches, truncation reporting and optional destination/TOS/hop-limit/timestamp/drop metadata; coroutine send/batch/receive/close |
 | UDP acceleration | Linux `sendmmsg`/`recvmmsg` and GSO/GRO; Windows USO/URO where available; ordinary nonblocking I/O fallback |
 
-Optional facilities use `SocketFeature::{kDisabled,kAuto,kRequired}` and expose the enabled result through `capabilities()`. Availability depends on the OS, loop, options and route; `kAuto` allows fallback, while `kRequired` reports an unavailable requested facility. Batching and offloads preserve datagram boundaries. TCP is a byte stream, so message framing belongs to the application; [the framing example](examples/net/message_framer.h) demonstrates this distinction.
+Optional facilities use `SocketFeature::{kDisabled,kAuto,kRequired}` and expose the enabled result through `capabilities()`. Availability depends on the OS, loop, options and route; `kAuto` allows fallback, while `kRequired` reports an unavailable requested facility. Batching and offloads preserve datagram boundaries. TCP is a byte stream, so message framing belongs to the application; [the framing example](examples/network/message_framer.h) demonstrates this distinction.
 
-Start with the [TCP example](examples/tcp_example.cc) or [UDP example](examples/udp_example.cc), then consult the public [TCP](net/tcp_socket.h), [UDP](net/udp_socket.h) and [options](net/socket_types.h) contracts. The diagrams show ownership, dependency and dispatch relationships; they do not imply an `Executor::Post` call for every packet.
+Start with the [TCP example](examples/tcp_example.cc) or [UDP example](examples/udp_example.cc), then consult the public [TCP](network/tcp_socket.h), [UDP](network/udp_socket.h) and [options](network/socket_types.h) contracts. The diagrams show ownership, dependency and dispatch relationships; they do not imply an `Executor::Post` call for every packet.
+
+## Move-only callbacks
+
+Include [`base/move_only_callback.h`](move_only_callback.h) for `base::MoveOnlyCallback<Args...>`, a C++20 callback wrapper with a `void` result. The wrapper can be moved but not copied; it accepts copyable lvalue targets and move-only rvalue targets. Small noexcept-movable targets use inline storage. Invocation calls the target as an lvalue and propagates exceptions; `Reset()` releases it. Check for a nonempty callback before invocation. TCP, UDP and DNS keep their operation-specific callback aliases; receive subscription management remains internal in [`network/socket_subscription.h`](network/socket_subscription.h).
+
+Network headers live under `base/network/` (for example, `base/network/tcp_socket.h`); update includes previously using `base/net/`. The old internal `SocketCallback` is now the public `base::MoveOnlyCallback`.
 
 ## DNS resolution
 
-[`DnsResolver`](net/dns_resolver.h) resolves hostnames and numeric IPs to owning `SocketAddress` values that can be passed directly to TCP/UDP APIs. `AF_UNSPEC` queries both address families; `AF_INET` and `AF_INET6` restrict the result. Results are deduplicated and sorted by family (IPv4 first), address bytes, scope ID and port. This is a stable address list, not a connection preference or Happy Eyeballs policy.
+[`DnsResolver`](network/dns_resolver.h) resolves hostnames and numeric IPs to owning `SocketAddress` values that can be passed directly to TCP/UDP APIs. `AF_UNSPEC` queries both address families; `AF_INET` and `AF_INET6` restrict the result. Results are deduplicated and sorted by family (IPv4 first), address bytes, scope ID and port. This is a stable address list, not a connection preference or Happy Eyeballs policy.
 
 Create the resolver with `DnsResolver::Open(executor)` on the Executor thread. Callback `Resolve(host, port, callback, family)` returns a `StatusOr<RequestId>` immediately after admission; rejected requests invoke no callback. Accepted requests deliver exactly one result on that same Executor thread, including cancellation. `async_resolve(host, port, family)` uses the same implementation and suspends only the calling coroutine. Both return `StatusOr<std::vector<SocketAddress>>` as the completion result.
 
@@ -91,7 +97,7 @@ Run the following commands from the root of the `base` repository. You need CMak
 
 Socket operations and destruction belong to the EventLoop thread. Send buffers are borrowed until completion; receive results contain borrowed views. Call `Close()` and wait for `WaitClosed()`, or use `async_close()` in a coroutine `finally`, before destroying a socket. See the [TCP design and lifetime contract](docs/008-TCP实现与Socket公共层.md) and the callback/coroutine [TCP example](examples/tcp_example.cc) and [UDP example](examples/udp_example.cc).
 
-Common options, capabilities and buffer types live in `net/socket_types.h`. Include `coroutine/coroutine.h` for `base::coro`, optionally shortened with `namespace coro = base::coro;` in a consumer's `.cc`. Separate client/server programs, TCP message framing and measured performance are described in the [socket refactoring notes](docs/011-Socket公共层与示例重构.md).
+Common options, capabilities and buffer types live in `network/socket_types.h`. Include `coroutine/coroutine.h` for `base::coro`, optionally shortened with `namespace coro = base::coro;` in a consumer's `.cc`. Separate client/server programs, TCP message framing and measured performance are described in the [socket refactoring notes](docs/011-Socket公共层与示例重构.md).
 
 Public results use `base::Status` / `base::StatusOr<T>`; include `base/status.h` / `base/statusor.h`. `StatusOr::value()` throws `std::logic_error` on error; invalid `*` / `->` always terminates.
 

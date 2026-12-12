@@ -1,7 +1,7 @@
 // Equal-work, single-connection TCP loopback transfer. Both modes send one
 // block to completion, then receive that block (possibly through several
 // reads).
-#include "base/net/tcp_socket.h"
+#include "base/network/tcp_socket.h"
 
 #include <chrono>
 #include <cstdlib>

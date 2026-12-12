@@ -4,9 +4,9 @@
 #include <memory>
 #include <span>
 
-#include "base/net/udp_packet.h"
+#include "base/network/udp_packet.h"
 #include "base/event_loop.h"
-#include "base/net/socket_address.h"
+#include "base/network/socket_address.h"
 
 // Benchmark adapter for the real MsQuic UDP datapath, driven by the owner's
 // EventLoop through a nested epoll/kqueue and an external execution hook.

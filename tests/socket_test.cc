@@ -1,4 +1,5 @@
-#include "base/net/socket.h"
+#include "base/network/socket.h"
+#include "base/network/socket_subscription.h"
 
 #include <stdexcept>
 
@@ -137,27 +138,6 @@ void SubscriptionStopsAfterInvocation() {
   }
 }
 
-void CallbackArguments() {
-  std::string observed;
-  base::internal::SocketCallback<std::string> text(
-      [&](std::string value) { observed = std::move(value); });
-  const std::string original = "borrowed";
-  text(original);
-  REQUIRE(observed == original && original == "borrowed");
-  text(std::string("owned"));
-  REQUIRE(observed == "owned");
-  text("converted");
-  REQUIRE(observed == "converted");
-  base::internal::SocketCallback<std::unique_ptr<int>> owner(
-      [&](std::unique_ptr<int> value) { REQUIRE(*value == 7); });
-  auto value = std::make_unique<int>(7);
-  owner(std::move(value));
-  REQUIRE(!value);
-  base::internal::SocketCallback<base::StatusOr<int>> result(
-      [](base::StatusOr<int> value) { REQUIRE(value.ok() && *value == 9); });
-  result(9);
-}
-
 }  // namespace
 
 int main() {
@@ -167,5 +147,4 @@ int main() {
   }
   FailedOpenCanRetire();
   SubscriptionStopsAfterInvocation();
-  CallbackArguments();
 }

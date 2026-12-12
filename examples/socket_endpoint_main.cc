@@ -1,10 +1,10 @@
-#include "base/examples/net/example_runner.h"
+#include "base/examples/network/example_runner.h"
 #if BASE_SOCKET_EXAMPLE_TCP
-#include "base/examples/net/tcp_client.h"
-#include "base/examples/net/tcp_server.h"
+#include "base/examples/network/tcp_client.h"
+#include "base/examples/network/tcp_server.h"
 #else
-#include "base/examples/net/udp_client.h"
-#include "base/examples/net/udp_server.h"
+#include "base/examples/network/udp_client.h"
+#include "base/examples/network/udp_server.h"
 #endif
 
 int main(int argc, char** argv) {

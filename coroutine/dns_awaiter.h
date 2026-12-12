@@ -2,7 +2,7 @@
 #define BASE_COROUTINE_DNS_AWAITER_H_
 
 #include "base/coroutine/socket_awaiter.h"
-#include "base/net/dns_resolver.h"
+#include "base/network/dns_resolver.h"
 
 namespace base::coro {
 

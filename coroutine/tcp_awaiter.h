@@ -2,7 +2,7 @@
 #define BASE_COROUTINE_TCP_AWAITER_H_
 
 #include "base/coroutine/socket_awaiter.h"
-#include "base/net/tcp_socket.h"
+#include "base/network/tcp_socket.h"
 
 namespace base {
 namespace coro {

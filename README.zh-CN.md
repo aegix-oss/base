@@ -7,7 +7,7 @@
 ## 基本功能
 
 - 监听 socket 就绪事件。Windows 默认使用 IOCP，也可选用 WFMO；Linux 和 Android 使用 epoll，macOS 使用 kqueue。
-- 通过 `net/udp_socket.h`、`net/tcp_socket.h` 在所属 Executor 上使用回调或协程收发。TCP 支持连接、接受连接、字节流及半关闭；UDP 支持报文及按系统能力选择的批量操作。
+- 通过 `network/udp_socket.h`、`network/tcp_socket.h` 在所属 Executor 上使用回调或协程收发。TCP 支持连接、接受连接、字节流及半关闭；UDP 支持报文及按系统能力选择的批量操作。
 - 通过 `Executor` 在当前线程或指定名称的工作线程上驱动 EventLoop，支持异步 `Post()` 和同步 `Invoke()`。
 - 默认启用协程支持，通过 `base::coro` 使用任务与组合操作，提供 `Executor::Spawn()`、`WaitFor()`、`WaitUntil()` 和 `Yield()`，支持协作式取消。
 - 通过 `PostTask()` 和 `PostDelayedTask()` 投递普通任务和延迟任务。返回的 `ScopedTask` 析构时会取消待执行任务。需要取消时，在事件循环线程持有句柄；希望任务独立执行时，调用 `Detach()`。
@@ -52,7 +52,7 @@ Socket 就绪事件合并后再交付；注册 ID 防止迟到事件误投给复
 
 ### 设计原理
 
-`TcpSocket` 和 `UdpSocket` 是基于 [Socket](net/socket.h) 的具体传输实现。公共层管理所属线程检查、原生句柄、绑定、地址、选项、能力与关闭通知；各传输分别管理 I/O 状态机、队列、接收存储和取消规则。回调接口与协程 awaiter 共用同一套传输操作、背压和原生 I/O，选择协程接口不会额外创建调度器或工作线程。
+`TcpSocket` 和 `UdpSocket` 是基于 [Socket](network/socket.h) 的具体传输实现。公共层管理所属线程检查、原生句柄、绑定、地址、选项、能力与关闭通知；各传输分别管理 I/O 状态机、队列、接收存储和取消规则。回调接口与协程 awaiter 共用同一套传输操作、背压和原生 I/O，选择协程接口不会额外创建调度器或工作线程。
 
 Socket 的创建与操作在所属 Executor 线程完成，跨线程时通过 `Post`、`Invoke` 或 `Spawn` 进入。POSIX 使用非阻塞系统调用与就绪通知；Windows 可使用 overlapped IOCP 或所选循环的就绪路径。排队操作即使立即完成原生 I/O，也会延后在所属线程交付回调或恢复协程。接口返回的受理状态与最终完成结果分开报告；UDP 还提供立即返回的非阻塞 `Send(packet)` 重载。
 
@@ -67,13 +67,19 @@ Socket 的创建与操作在所属 Executor 线程完成，跨线程时通过 `P
 | UDP | 立即或排队发送报文、有序批量发送及逐包结果、批量接收、截断标记；可选目的地址、TOS、hop limit、时间戳与丢包计数元数据；协程发送/批量发送/接收/关闭 |
 | UDP 加速 | Linux `sendmmsg`/`recvmmsg` 与 GSO/GRO；可用时使用 Windows USO/URO；回退到普通非阻塞 I/O |
 
-可选能力通过 `SocketFeature::{kDisabled,kAuto,kRequired}` 配置，并通过 `capabilities()` 查询启用结果。实际可用性取决于操作系统、事件循环、选项与路由；`kAuto` 允许降级，`kRequired` 会报告请求能力不可用。批量与卸载操作保留报文边界。TCP 则是字节流，拆包/粘包由应用协议处理，[消息分帧示例](examples/net/message_framer.h) 展示了这一用法。
+可选能力通过 `SocketFeature::{kDisabled,kAuto,kRequired}` 配置，并通过 `capabilities()` 查询启用结果。实际可用性取决于操作系统、事件循环、选项与路由；`kAuto` 允许降级，`kRequired` 会报告请求能力不可用。批量与卸载操作保留报文边界。TCP 则是字节流，拆包/粘包由应用协议处理，[消息分帧示例](examples/network/message_framer.h) 展示了这一用法。
 
-入门可查看 [TCP 示例](examples/tcp_example.cc) 或 [UDP 示例](examples/udp_example.cc)，完整契约见 [TCP](net/tcp_socket.h)、[UDP](net/udp_socket.h) 与[公共选项](net/socket_types.h)。图中的箭头表示归属、依赖与调度关系，不表示每个报文都要调用一次 `Executor::Post`。
+入门可查看 [TCP 示例](examples/tcp_example.cc) 或 [UDP 示例](examples/udp_example.cc)，完整契约见 [TCP](network/tcp_socket.h)、[UDP](network/udp_socket.h) 与[公共选项](network/socket_types.h)。图中的箭头表示归属、依赖与调度关系，不表示每个报文都要调用一次 `Executor::Post`。
+
+## 只移动回调
+
+通过 [`base/move_only_callback.h`](move_only_callback.h) 使用 `base::MoveOnlyCallback<Args...>`，这是返回 `void` 的 C++20 回调容器。容器本身只能移动、不能复制；可以接收可复制的左值 callable，也支持 move-only 右值 callable。体积较小且移动不抛异常的目标使用内联存储。调用时将目标作为左值执行，异常向调用方传播；`Reset()` 释放目标，调用前应确保回调非空。TCP、UDP、DNS 保留各自的业务回调别名；接收订阅管理仍位于内部头文件 [`network/socket_subscription.h`](network/socket_subscription.h)。
+
+网络头文件位于 `base/network/`，例如 `base/network/tcp_socket.h`；原来使用 `base/net/` 的 include 需要更新。原内部类型 `SocketCallback` 已提升为公开的 `base::MoveOnlyCallback`。
 
 ## DNS 解析
 
-[`DnsResolver`](net/dns_resolver.h) 将主机名或数字 IP 解析为拥有自身数据的 `SocketAddress`，可直接用于 TCP/UDP 接口。默认 `AF_UNSPEC` 查询两种地址族，也可指定 `AF_INET` 或 `AF_INET6`。结果按地址族（IPv4 优先）、地址字节、scope ID、端口排序并去重；该顺序用于稳定展示，不表示连接优先级，也不实现 Happy Eyeballs 策略。
+[`DnsResolver`](network/dns_resolver.h) 将主机名或数字 IP 解析为拥有自身数据的 `SocketAddress`，可直接用于 TCP/UDP 接口。默认 `AF_UNSPEC` 查询两种地址族，也可指定 `AF_INET` 或 `AF_INET6`。结果按地址族（IPv4 优先）、地址字节、scope ID、端口排序并去重；该顺序用于稳定展示，不表示连接优先级，也不实现 Happy Eyeballs 策略。
 
 在 Executor 线程调用 `DnsResolver::Open(executor)` 创建解析器。非协程接口 `Resolve(host, port, callback, family)` 受理后立即返回 `StatusOr<RequestId>`；受理失败不会调用回调，受理成功则在同一 Executor 线程交付一次结果，包括取消结果。协程接口 `async_resolve(host, port, family)` 复用相同实现，只挂起调用协程。两者的完成结果均为 `StatusOr<std::vector<SocketAddress>>`。
 
@@ -91,7 +97,7 @@ Socket 的创建与操作在所属 Executor 线程完成，跨线程时通过 `P
 
 Socket 操作和析构均在所属 EventLoop 线程执行。发送数据借用到完成，接收结果包含借用视图；析构前必须 `Close()` 并等待 `WaitClosed()`，或在协程 finally 中等待 `async_close()`。详见 [TCP 设计与生命周期约定](docs/008-TCP实现与Socket公共层.md)，以及回调/协程两种 [TCP 示例](examples/tcp_example.cc)、[UDP 示例](examples/udp_example.cc)。
 
-公共选项、能力和缓冲区类型位于 `net/socket_types.h`；`coroutine/coroutine.h` 提供 `base::coro` 名称，使用方可在自己的 `.cc` 中声明 `namespace coro = base::coro;`。独立客户端/服务端、TCP 拆包与粘包示例及性能实测见 [Socket 公共层与示例重构](docs/011-Socket公共层与示例重构.md)。
+公共选项、能力和缓冲区类型位于 `network/socket_types.h`；`coroutine/coroutine.h` 提供 `base::coro` 名称，使用方可在自己的 `.cc` 中声明 `namespace coro = base::coro;`。独立客户端/服务端、TCP 拆包与粘包示例及性能实测见 [Socket 公共层与示例重构](docs/011-Socket公共层与示例重构.md)。
 
 公开返回类型使用 `base::Status` / `base::StatusOr<T>`，分别包含 `base/status.h` / `base/statusor.h`。错误状态上调用 `StatusOr::value()` 抛出 `std::logic_error`；非法 `*` / `->` 始终终止进程。
 

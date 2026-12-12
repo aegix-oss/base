@@ -45,14 +45,14 @@ add_library(base STATIC
   scoped_task.cc
   logging.cc
   status.cc
-  net/dns_resolver.cc
-  net/socket.cc
-  net/socket_address.cc
-  net/tcp_socket.cc
+  network/dns_resolver.cc
+  network/socket.cc
+  network/socket_address.cc
+  network/tcp_socket.cc
   task_scheduler.cc
   thread_utils.cc
   timer.cc
-  net/udp_socket.cc
+  network/udp_socket.cc
 )
 
 set_target_properties(base PROPERTIES
@@ -105,8 +105,8 @@ if(WIN32)
       iocp_event_loop.cc
       wfmo_event_loop.cc
       win32_socket_events.cc
-      net/tcp_socket_win.cc
-      net/udp_socket_win.cc
+      network/tcp_socket_win.cc
+      network/udp_socket_win.cc
   )
   target_compile_definitions(base
     PUBLIC
@@ -122,15 +122,15 @@ elseif(APPLE)
   target_sources(base
     PRIVATE
       kqueue_event_loop.cc
-      net/tcp_socket_posix.cc
-      net/udp_socket_posix.cc
+      network/tcp_socket_posix.cc
+      network/udp_socket_posix.cc
   )
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
   target_sources(base
     PRIVATE
       epoll_event_loop.cc
-      net/tcp_socket_posix.cc
-      net/udp_socket_posix.cc
+      network/tcp_socket_posix.cc
+      network/udp_socket_posix.cc
   )
   include(CheckCXXSymbolExists)
   option(BASE_FORCE_TIMERFD "Use timerfd for timed epoll waits" OFF)

@@ -12,11 +12,11 @@ if(BASE_BUILD_TESTS)
 endif()
 
 add_library(base_socket_examples STATIC
-  net/message_framer.cc
-  net/tcp_client.cc
-  net/tcp_server.cc
-  net/udp_client.cc
-  net/udp_server.cc
+  network/message_framer.cc
+  network/tcp_client.cc
+  network/tcp_server.cc
+  network/udp_client.cc
+  network/udp_server.cc
 )
 
 foreach(mode callback coroutine)
@@ -82,7 +82,7 @@ foreach(protocol tcp udp)
 endforeach()
 
 if(BASE_BUILD_TESTS)
-  add_executable(base_message_framer_test net/message_framer_test.cc)
+  add_executable(base_message_framer_test network/message_framer_test.cc)
   target_link_libraries(base_message_framer_test PRIVATE base_socket_examples)
   set_target_properties(base_message_framer_test PROPERTIES FOLDER "base/tests")
   add_test(NAME base_message_framer COMMAND base_message_framer_test)

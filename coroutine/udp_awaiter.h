@@ -2,7 +2,7 @@
 #define BASE_COROUTINE_UDP_AWAITER_H_
 
 #include "base/coroutine/socket_awaiter.h"
-#include "base/net/udp_packet.h"
+#include "base/network/udp_packet.h"
 #include "base/statusor.h"
 
 namespace base {

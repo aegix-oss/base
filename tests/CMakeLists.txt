@@ -19,6 +19,7 @@ foreach(name IN ITEMS
     flat_hash_map
     flat_hash_map_api
     logging
+    move_only_callback
     status
     event_loop
     execution

@@ -1,6 +1,6 @@
 // Saturated, batch-one UDP loopback measurement. This is a socket benchmark,
 // not a QUIC connection or a mixed task/timer benchmark.
-#include "base/net/udp_socket.h"
+#include "base/network/udp_socket.h"
 
 #include <algorithm>
 #include <chrono>

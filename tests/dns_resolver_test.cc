@@ -1,4 +1,4 @@
-#include "base/net/dns_resolver.h"
+#include "base/network/dns_resolver.h"
 
 #include <atomic>
 #include <chrono>
