@@ -7,6 +7,7 @@
 ## 基本功能
 
 - 监听 socket 就绪事件。Windows 默认使用 IOCP，也可选用 WFMO；Linux 和 Android 使用 epoll，macOS 使用 kqueue。
+- 通过 `net/udp_socket.h`、`net/tcp_socket.h` 在所属 Executor 上使用回调或协程收发。TCP 支持连接、接受连接、字节流及半关闭；UDP 支持报文及按系统能力选择的批量操作。
 - 通过 `Executor` 在当前线程或指定名称的工作线程上驱动 EventLoop，支持异步 `Post()` 和同步 `Invoke()`。
 - 默认启用 corral 协程集成，提供 `Executor::Spawn()`、`WaitFor()`、`WaitUntil()` 和 `Yield()`，支持 corral 的任务组合与取消。
 - 通过 `PostTask()` 和 `PostDelayedTask()` 投递普通任务和延迟任务。返回的 `ScopedTask` 析构时会取消待执行任务。需要取消时，在事件循环线程持有句柄；希望任务独立执行时，调用 `Detach()`。
@@ -18,6 +19,10 @@
 在 `base` 仓库根目录执行以下命令。需要 CMake 3.19 或更高版本、启用异常的 C++20 编译器，以及提供 `std::format` 的标准库。`BASE_ENABLE_COROUTINES` 默认开启，首次配置需要 Git 和网络，由 [cmake/corral.cmake](cmake/corral.cmake) 下载固定版本的 corral 到 `coroutine/corral/`。设置 `-DBASE_ENABLE_COROUTINES=OFF` 后不下载 corral，也不提供协程 API。离线构建可传入 `-DFETCHCONTENT_SOURCE_DIR_BASE_CORRAL=/path/to/corral` 指定已有上游仓库目录。标准库缺少 `std::format` 时，可安装 fmt 的 CMake 包并设置 `-DBASE_USE_FMT=ON`。测试、示例和微基准（`BASE_BUILD_BENCHMARKS`）默认关闭。
 
 ### API 说明
+
+Socket 操作和析构均在所属 EventLoop 线程执行。发送数据借用到完成，接收结果包含借用视图；析构前必须 `Close()` 并等待 `WaitClosed()`，或在协程 finally 中等待 `async_close()`。详见 [TCP 设计与生命周期约定](docs/008-TCP实现与Socket公共层.md)，以及回调/协程两种 [TCP 示例](examples/tcp_example.cc)、[UDP 示例](examples/udp_example.cc)。
+
+公共选项、能力和缓冲区类型位于 `net/socket_types.h`；`coroutine/coroutine.h` 提供 `base::coro` 名称，使用方可在自己的 `.cc` 中声明 `namespace coro = base::coro;`。独立客户端/服务端、TCP 拆包与粘包示例及性能实测见 [Socket 公共层与示例重构](docs/011-Socket公共层与示例重构.md)。
 
 公开返回类型使用 `base::Status` / `base::StatusOr<T>`，分别包含 `base/status.h` / `base/statusor.h`。错误状态上调用 `StatusOr::value()` 抛出 `std::logic_error`；非法 `*` / `->` 始终终止进程。
 

@@ -7,6 +7,7 @@
 ## Features
 
 - Watch sockets for readiness using IOCP (default) or WFMO on Windows, epoll on Linux and Android, and kqueue on macOS.
+- Use `net/udp_socket.h` and `net/tcp_socket.h` for callback or coroutine I/O on the owning Executor. TCP supports connect, accept, stream transfer and half-close; UDP supports datagrams and capability-based batching.
 - Drive an EventLoop with `Executor`, either on the calling thread or on a named worker, using asynchronous `Post()` and synchronous `Invoke()`.
 - Use corral tasks through `Executor::Spawn()`, `WaitFor()`, `WaitUntil()` and `Yield()`. Coroutine support is enabled by default.
 - Schedule immediate or delayed work with `PostTask()` and `PostDelayedTask()`. The returned `ScopedTask` cancels pending work when destroyed. Keep it on the loop thread for cancellation, or call `Detach()` to let the task run independently of the handle.
@@ -18,6 +19,10 @@
 Run the following commands from the root of the `base` repository. You need CMake 3.19 or later, C++20 with exceptions enabled, and a standard library providing `std::format`. `BASE_ENABLE_COROUTINES` defaults to ON: [cmake/corral.cmake](cmake/corral.cmake) fetches a pinned corral revision into `coroutine/corral/`, requiring Git and network access on initial configuration. Set `-DBASE_ENABLE_COROUTINES=OFF` to disable fetching and omit the coroutine APIs. For offline builds, set `-DFETCHCONTENT_SOURCE_DIR_BASE_CORRAL=/path/to/corral` to an existing upstream checkout. If your standard library lacks `std::format`, use `-DBASE_USE_FMT=ON` with an installed fmt CMake package. Tests, examples and microbenchmarks (`BASE_BUILD_BENCHMARKS`) are off by default.
 
 ### API notes
+
+Socket operations and destruction belong to the EventLoop thread. Send buffers are borrowed until completion; receive results contain borrowed views. Call `Close()` and wait for `WaitClosed()`, or use `async_close()` in a coroutine `finally`, before destroying a socket. See the [TCP design and lifetime contract](docs/008-TCP实现与Socket公共层.md) and the callback/coroutine [TCP example](examples/tcp_example.cc) and [UDP example](examples/udp_example.cc).
+
+Common options, capabilities and buffer types live in `net/socket_types.h`. Include `coroutine/coroutine.h` for `base::coro`, optionally shortened with `namespace coro = base::coro;` in a consumer's `.cc`. Separate client/server programs, TCP message framing and measured performance are described in the [socket refactoring notes](docs/011-Socket公共层与示例重构.md).
 
 Public results use `base::Status` / `base::StatusOr<T>`; include `base/status.h` / `base/statusor.h`. `StatusOr::value()` throws `std::logic_error` on error; invalid `*` / `->` always terminates.
 

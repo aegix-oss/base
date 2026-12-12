@@ -45,9 +45,13 @@ add_library(base STATIC
   scoped_task.cc
   logging.cc
   status.cc
+  net/socket.cc
+  net/socket_address.cc
+  net/tcp_socket.cc
   task_scheduler.cc
   thread_utils.cc
   timer.cc
+  net/udp_socket.cc
 )
 
 set_target_properties(base PROPERTIES
@@ -61,6 +65,8 @@ if(BASE_ENABLE_COROUTINES)
     coroutine/spawn_scope.cc
     coroutine/this_coro.cc
     coroutine/timer_awaiter.cc
+    coroutine/tcp_awaiter.cc
+    coroutine/udp_awaiter.cc
   )
   target_link_libraries(base PUBLIC base::corral)
   target_compile_definitions(base PUBLIC BASE_ENABLE_COROUTINES=1)
@@ -97,6 +103,8 @@ if(WIN32)
       iocp_event_loop.cc
       wfmo_event_loop.cc
       win32_socket_events.cc
+      net/tcp_socket_win.cc
+      net/udp_socket_win.cc
   )
   target_compile_definitions(base
     PUBLIC
@@ -112,11 +120,15 @@ elseif(APPLE)
   target_sources(base
     PRIVATE
       kqueue_event_loop.cc
+      net/tcp_socket_posix.cc
+      net/udp_socket_posix.cc
   )
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
   target_sources(base
     PRIVATE
       epoll_event_loop.cc
+      net/tcp_socket_posix.cc
+      net/udp_socket_posix.cc
   )
   include(CheckCXXSymbolExists)
   option(BASE_FORCE_TIMERFD "Use timerfd for timed epoll waits" OFF)

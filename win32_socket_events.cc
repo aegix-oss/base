@@ -13,10 +13,10 @@ long SocketNetworkEvents(SocketEventMask events) {
   }
   long mask = FD_CLOSE;
   if (events & (kSocketEventReadable | kSocketEventError)) {
-    mask |= FD_READ;
+    mask |= FD_READ | FD_ACCEPT;
   }
   if (events & (kSocketEventWritable | kSocketEventError)) {
-    mask |= FD_WRITE;
+    mask |= FD_WRITE | FD_CONNECT;
   }
   return mask;
 }
@@ -31,6 +31,18 @@ base::StatusOr<SocketEventMask> ReadSocketEvents(SocketFd fd, WSAEVENT event) {
                                std::to_string(error));
   }
   SocketEventMask events = 0;
+  if (network.lNetworkEvents & FD_ACCEPT) {
+    events |= kSocketEventReadable;
+    if (network.iErrorCode[FD_ACCEPT_BIT]) {
+      events |= kSocketEventError;
+    }
+  }
+  if (network.lNetworkEvents & FD_CONNECT) {
+    events |= kSocketEventWritable;
+    if (network.iErrorCode[FD_CONNECT_BIT]) {
+      events |= kSocketEventError;
+    }
+  }
   if (network.lNetworkEvents & FD_READ) {
     events |= kSocketEventReadable;
     if (network.iErrorCode[FD_READ_BIT]) {
@@ -52,7 +64,7 @@ base::StatusOr<SocketEventMask> ReadSocketEvents(SocketFd fd, WSAEVENT event) {
       BASE_LOG_EVERY_N_SEC(Warning, 5, "FD_CLOSE fd={} error={}", fd,
                            network.iErrorCode[FD_CLOSE_BIT]);
     }
-    events |= kSocketEventError;
+    events |= kSocketEventReadable | kSocketEventWritable | kSocketEventError;
   }
   return events;
 }

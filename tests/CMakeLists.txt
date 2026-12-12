@@ -23,15 +23,37 @@ foreach(name IN ITEMS
     execution
     executor
     native_queue
+    socket
     socket_event_loop
     task_storage
     time_delta
+    tcp_socket
+    udp_socket
 )
   add_base_test(base_${name} ${name} 30)
 endforeach()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  foreach(mode IN ITEMS unavailable late_failure)
+    add_executable(base_udp_mmsg_${mode}_test
+      udp_socket_test.cc
+      udp_mmsg_unavailable.cc
+    )
+    target_link_libraries(base_udp_mmsg_${mode}_test PRIVATE base::base)
+    target_link_options(base_udp_mmsg_${mode}_test PRIVATE
+      "-Wl,--wrap=sendmmsg,--wrap=recvmmsg,--wrap=__recvmmsg_time64")
+    set_target_properties(base_udp_mmsg_${mode}_test PROPERTIES FOLDER "base/tests")
+    add_test(NAME base_udp_mmsg_${mode} COMMAND base_udp_mmsg_${mode}_test)
+    set_tests_properties(base_udp_mmsg_${mode} PROPERTIES TIMEOUT 30)
+  endforeach()
+  target_compile_definitions(base_udp_mmsg_unavailable_test PRIVATE
+    BASE_UDP_TEST_MMSG_UNAVAILABLE=1)
+  target_compile_definitions(base_udp_mmsg_late_failure_test PRIVATE
+    BASE_UDP_TEST_MMSG_LATE_FAILURE=1)
+endif()
 if(BASE_ENABLE_COROUTINES)
   add_base_test(base_coroutine coroutine 30)
   add_base_test(base_coroutine_timer coroutine_timer 30)
+  add_base_test(base_coroutine_finally coroutine_finally 30)
 endif()
 add_base_test(base_flat_hash_map_portable flat_hash_map 30)
 target_compile_definitions(base_flat_hash_map_portable_test PRIVATE BASE_FLAT_HASH_MAP_PORTABLE=1)
@@ -53,8 +75,11 @@ if(WIN32)
       task_stability
       task_storage
       execution
+      socket
       socket_event_loop
       wfmo_wait
+      tcp_socket
+      udp_socket
   )
     add_base_test(base_wfmo_${name} ${name} 60)
     target_compile_definitions(base_wfmo_${name}_test
