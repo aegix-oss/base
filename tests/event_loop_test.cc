@@ -257,7 +257,7 @@ void TimerHeapModel() {
 
 void StopDuringBatch() {
   auto loop = NewLoop();
-  base::ScopedTask second;
+  base::ScopedImmediateTask second;
   auto first = loop->PostTask([&] {
     loop->StopAcceptingTasks();
     REQUIRE(!second.IsPending());
@@ -491,7 +491,7 @@ void CrossThreadWake() {
 void CancelledFirstProducerTask() {
   auto loop = NewLoop();
   for (int round = 0; round < 32; ++round) {
-    base::ScopedTask first;
+    base::ScopedDelayedTask first;
     int completed = 0;
     std::thread producer([&] {
       first = loop->PostDelayedTask([] { REQUIRE(false); },

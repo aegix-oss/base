@@ -541,7 +541,7 @@ void ReceiveBudgetDrainsBurst() {
   REQUIRE(sent == bytes.size() && received == bytes.size());
 }
 
-void ReceiveSlots(int family, size_t batch_size) {
+void ReceiveSlots(int family, size_t batch_size, bool metadata = true) {
   base::Executor executor;
   std::unique_ptr<base::UdpSocket> socket;
   std::array<std::array<std::byte, 1800>, 64> bytes{};
@@ -577,7 +577,8 @@ void ReceiveSlots(int family, size_t batch_size) {
     if (batch_size == 1) {
       options.native_completion = base::SocketFeature::kDisabled;
     }
-    options.receive_tos = base::SocketFeature::kAuto;
+    options.receive_tos = metadata ? base::SocketFeature::kAuto : base::SocketFeature::kDisabled;
+    options.receive_destination = metadata ? base::SocketFeature::kAuto : base::SocketFeature::kDisabled;
     auto opened = base::UdpSocket::Open(executor, options);
     REQUIRE(opened.ok());
     socket = std::move(*opened);
@@ -608,8 +609,12 @@ void ReceiveSlots(int family, size_t batch_size) {
             REQUIRE(packet.payload_truncated == (size > 1472));
             REQUIRE(!packet.control_truncated);
             REQUIRE(packet.peer == *socket->LocalAddress());
-            REQUIRE(packet.info.local_address ==
-                    socket->LocalAddress().value());
+            if (metadata) {
+              REQUIRE(packet.info.local_address == socket->LocalAddress().value());
+            } else {
+              REQUIRE(packet.info.local_address == socket->LocalAddress().value());
+              REQUIRE(!packet.info.tos);
+            }
             if (caps.receive_tos)
               REQUIRE(packet.info.tos.has_value());
             if (packet.original_payload_size)
@@ -893,9 +898,65 @@ void MixedOperations() {
 }
 #endif
 
+void ChainedSendIsDeferredAndFair() {
+  base::Executor executor;
+  std::unique_ptr<base::UdpSocket> sender, receiver;
+  const std::array<std::byte, 1> bytes{};
+  const base::ConstBuffer view(bytes.data(), bytes.size());
+  base::Datagram packet{{&view, 1}, {}};
+  size_t sent = 0;
+  size_t closed = 0;
+  bool initiating = false;
+  bool observer_ran = false;
+  std::function<void()> submit;
+  submit = [&] {
+    initiating = true;
+    REQUIRE_OK(sender->Send(packet, [&](base::DatagramSendResult result) {
+      REQUIRE(!initiating);
+      REQUIRE_OK(result.status);
+      REQUIRE(result.bytes == bytes.size());
+      if (++sent < 512) {
+        submit();
+        return;
+      }
+      REQUIRE_OK(sender->WaitClosed([&](base::Status close_status) {
+        REQUIRE_OK(close_status);
+        sender.reset();
+        if (++closed == 2) {
+          executor.Stop();
+        }
+      }));
+      REQUIRE_OK(receiver->WaitClosed([&](base::Status close_status) {
+        REQUIRE_OK(close_status);
+        receiver.reset();
+        if (++closed == 2) {
+          executor.Stop();
+        }
+      }));
+      sender->Close();
+      receiver->Close();
+    }));
+    initiating = false;
+  };
+  executor.Run([&] {
+    sender = Open(executor, AF_INET);
+    receiver = Open(executor, AF_INET);
+    packet.peer = *receiver->LocalAddress();
+    submit();
+    executor.Post([&] {
+      // A continuing completion chain must yield to already-posted work.
+      REQUIRE(sent < 512);
+      observer_ran = true;
+    });
+  });
+  REQUIRE(sent == 512 && closed == 2 && observer_ran);
+}
+
 }  // namespace
 
 int main() {
+  std::cout << "Chained send fairness" << std::endl;
+  ChainedSendIsDeferredAndFair();
   std::cout << "IPv4 roundtrip" << std::endl;
   CallbackRoundTrip(AF_INET);
   std::cout << "IPv6 roundtrip" << std::endl;
@@ -925,6 +986,8 @@ int main() {
   ReceiveSlots(AF_INET, 16);
   ReceiveSlots(AF_INET6, 16);
   ReceiveSlots(AF_INET, 1);
+  ReceiveSlots(AF_INET, 1, false);
+  ReceiveSlots(AF_INET6, 1, false);
   std::cout << "Receive metadata" << std::endl;
   ReceiveMetadata(AF_INET);
   ReceiveMetadata(AF_INET6);

@@ -121,7 +121,7 @@ python base/benchmarks/run_comparison.py `
 
 Windows CPU 计数校准使用 `--suite accounting --repeats 5`，两侧须重新构建支持该场景的程序。`accounting_dense 1000` 连续执行 1000 份计算；`accounting_intermittent 1000 1000` 将相同份数放在 1ms Timer 回调中。每份执行至实测 thread cycles 至少增加 1,000,000，输出 `work_cycles` 与包含等待/计数开销的总 `cpu_cycles`。这用于核对 CPU 时间计数对间歇负载的可靠性，不用于证明某侧性能更好，不改变正式工作量，也不将 cycles 换算为秒。若大量可观测计算仍被记作 0 或很低的 CPU ms，应保留原值、单独报告 cycles，不能按该时间比值判断 CPU 回退。当前 Windows 实测见验证报告第 23 节；其他平台需按其计数工具另行校准。
 
-两个程序编译同一个 `event_loop_benchmark.cc`，使用薄的测量适配器调用各自真实 API。Windows 旧目标直接编译本分支的 Win32WfmoLoop、ScopedTask、RquicClock 和必要 QUICHE 支持源码；通过 `Win32WfmoLoopWithOwnership::Create` 保留正式入口的 timeBeginPeriod(1)。Linux 使用本分支 LibeventQuicEventLoopWithOwnership 正式入口和仓库内 libevent，保留 precise timer 配置。不使用旧实现的模拟替身，不把 std::map 微基准当作旧 EventLoop。
+两个程序编译同一个 `event_loop_benchmark.cc`，使用薄的测量适配器调用各自真实 API。Windows 旧目标直接编译本分支的 Win32WfmoLoop、ScopedDelayedTask、RquicClock 和必要 QUICHE 支持源码；通过 `Win32WfmoLoopWithOwnership::Create` 保留正式入口的 timeBeginPeriod(1)。Linux 使用本分支 LibeventQuicEventLoopWithOwnership 正式入口和仓库内 libevent，保留 precise timer 配置。不使用旧实现的模拟替身，不把 std::map 微基准当作旧 EventLoop。
 
 每个场景、每轮、每个后端均启动独立进程，串行执行并交替后端顺序，避免旧计时配置和同时跑压测相互干扰。保留原始 JSONL、环境元数据及汇总 CSV。普通任务以 FIFO 和完成数量校验；跨线程负载验证每个生产者顺序；网络负载核对每个包的序号和数量。
 

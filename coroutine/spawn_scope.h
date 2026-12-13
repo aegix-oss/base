@@ -37,7 +37,7 @@ class SpawnScope {
   }
 
   bool empty() const noexcept { return nursery_.empty(); }
-  std::exception_ptr failure() const noexcept { return failure_; }
+  const std::exception_ptr& failure() const noexcept { return failure_; }
   void Close();
   bool closed() const noexcept { return closed_; }
 

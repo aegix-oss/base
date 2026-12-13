@@ -106,7 +106,7 @@ class Endpoint : public base::SocketEventListener {
   std::deque<Message> pending_;
   bool blocked_ = false;
   int retry_ms_ = 1;
-  base::ScopedTask retry_;
+  base::ScopedDelayedTask retry_;
 };
 }  // namespace
 
@@ -120,69 +120,70 @@ int main(int argc, char** argv) {
   auto loop = std::move(*created);
   Check(loop->Bind().ok(), "Bind");
   {
-  Endpoint client(*loop), server(*loop);
-  client.peer = server.socket.address;
-  server.peer = client.socket.address;
-  uint64_t received = 0, echoed = 0, immediate = 0, delayed = 0, ticks = 0;
-  base::examples::Samples rtt, late;
-  server.on_message = [&](Message message) {
-    Check(message.sequence == echoed++, "server sequence/loss");
-    server.Send(message);
-  };
-  client.on_message = [&](Message message) {
-    Check(message.sequence == received++, "client sequence/loss");
-    rtt.Add(loop->clock().Now().ToMicroseconds() - message.sent_us);
-  };
-  Check(base::IsFailedPrecondition(
-            loop->RearmSocket(client.socket.fd, base::kSocketEventReadable)),
-        "ET backend rejects rearm");
-  auto timer = loop->CreateTimer([&] { ++ticks; });
-  Check(timer.ok(), "CreateTimer");
-  for (int round = 0; round < rounds; ++round) {
-    const auto target = received + 16;
-    for (uint64_t sequence = received; sequence < target; ++sequence) {
-      loop->PostTask([&, sequence] {
-            ++immediate;
-            client.Send({sequence, loop->clock().Now().ToMicroseconds()});
-          })
+    Endpoint client(*loop), server(*loop);
+    client.peer = server.socket.address;
+    server.peer = client.socket.address;
+    uint64_t received = 0, echoed = 0, immediate = 0, delayed = 0, ticks = 0;
+    base::examples::Samples rtt, late;
+    server.on_message = [&](Message message) {
+      Check(message.sequence == echoed++, "server sequence/loss");
+      server.Send(message);
+    };
+    client.on_message = [&](Message message) {
+      Check(message.sequence == received++, "client sequence/loss");
+      rtt.Add(loop->clock().Now().ToMicroseconds() - message.sent_us);
+    };
+    Check(base::IsFailedPrecondition(
+              loop->RearmSocket(client.socket.fd, base::kSocketEventReadable)),
+          "ET backend rejects rearm");
+    auto timer = loop->CreateTimer([&] { ++ticks; });
+    Check(timer.ok(), "CreateTimer");
+    for (int round = 0; round < rounds; ++round) {
+      const auto target = received + 16;
+      for (uint64_t sequence = received; sequence < target; ++sequence) {
+        loop->PostTask([&, sequence] {
+              ++immediate;
+              client.Send({sequence, loop->clock().Now().ToMicroseconds()});
+            })
+            .Detach();
+      }
+      const auto due =
+          loop->clock().Now() + base::TimeDelta::FromMicroseconds(250);
+      loop->PostDelayedTask(
+              [&, due] {
+                ++delayed;
+                late.Add((loop->clock().Now() - due).ToMicroseconds());
+              },
+              base::TimeDelta::FromMicroseconds(250))
           .Detach();
+      Check((*timer)->SetDeadline(due).ok(), "Timer set");
+      // Exercise cancellation/rearm alongside live UDP, without executing
+      // victims.
+      auto victim =
+          loop->PostDelayedTask([] { Check(false, "cancelled task"); },
+                                base::TimeDelta::FromMicroseconds(100));
+      victim.Cancel();
+      (*timer)->Cancel();
+      Check((*timer)->SetDeadline(due).ok(), "Timer rearm after cancel");
+      const auto limit = loop->clock().Now() + base::TimeDelta::FromSeconds(5);
+      while (received < target || delayed <= static_cast<uint64_t>(round) ||
+             ticks <= static_cast<uint64_t>(round)) {
+        Check(loop->clock().Now() < limit, "mixed workload timeout");
+        Check(loop->RunOnce(base::TimeDelta::FromMilliseconds(10)).ok(),
+              "RunOnce");
+      }
     }
-    const auto due =
-        loop->clock().Now() + base::TimeDelta::FromMicroseconds(250);
-    loop->PostDelayedTask(
-            [&, due] {
-              ++delayed;
-              late.Add((loop->clock().Now() - due).ToMicroseconds());
-            },
-            base::TimeDelta::FromMicroseconds(250))
-        .Detach();
-    Check((*timer)->SetDeadline(due).ok(), "Timer set");
-    // Exercise cancellation/rearm alongside live UDP, without executing
-    // victims.
-    auto victim = loop->PostDelayedTask([] { Check(false, "cancelled task"); },
-                                        base::TimeDelta::FromMicroseconds(100));
-    victim.Cancel();
+    Check(received == uint64_t{16} * rounds && immediate == received &&
+              echoed == received && delayed == static_cast<uint64_t>(rounds) &&
+              ticks == delayed,
+          "final counters");
     (*timer)->Cancel();
-    Check((*timer)->SetDeadline(due).ok(), "Timer rearm after cancel");
-    const auto limit = loop->clock().Now() + base::TimeDelta::FromSeconds(5);
-    while (received < target || delayed <= static_cast<uint64_t>(round) ||
-           ticks <= static_cast<uint64_t>(round)) {
-      Check(loop->clock().Now() < limit, "mixed workload timeout");
-      Check(loop->RunOnce(base::TimeDelta::FromMilliseconds(10)).ok(),
-            "RunOnce");
-    }
-  }
-  Check(received == uint64_t{16} * rounds && immediate == received &&
-            echoed == received && delayed == static_cast<uint64_t>(rounds) &&
-            ticks == delayed,
-        "final counters");
-  (*timer)->Cancel();
-  std::cout << "mixed_example,packets_echoed=" << received
-            << ",ordinary=" << immediate << ",delayed=" << delayed
-            << ",timer=" << ticks << ",cancelled=" << rounds;
-  rtt.Print("rtt");
-  late.Print("delayed_late");
-  std::cout << '\n';
+    std::cout << "mixed_example,packets_echoed=" << received
+              << ",ordinary=" << immediate << ",delayed=" << delayed
+              << ",timer=" << ticks << ",cancelled=" << rounds;
+    rtt.Print("rtt");
+    late.Print("delayed_late");
+    std::cout << '\n';
   }  // Destroy endpoints and timer on the owner before closing the loop.
   Check(loop->Close().ok(), "Close");
 }

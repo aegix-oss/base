@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -14,14 +13,16 @@
 
 #include "base/check.h"
 #include "base/clock.h"
+#include "base/immediate_task.h"
 #include "base/task.h"
 
 namespace base {
 namespace internal {
 // Scheduling policy independent of epoll/IOCP/kqueue and protocol kernels.
-// Post may be called by producers; all container draining, heap operations and
-// callback execution belong to the owner. Callers must serialize teardown with
-// producers and prevent nested execution. This class does not wake the OS loop;
+// PostImmediate and PostDelay may be called by producers; container draining,
+// heap operations and callback execution belong to the owner. Callers must
+// serialize teardown with producers and prevent nested execution.
+// This class does not wake the OS loop;
 // EventLoop handles wakeups after successful cross-thread publication.
 //
 // Ordinary work: owner/producer queues -> BeginTurn snapshots -> RunTasks
@@ -48,38 +49,72 @@ class TaskScheduler {
   // lifetime link before destroying captures; surviving handles become inert.
   void Close();
 
-  // Publish a one-shot task or return null if empty/stopped. Nonpositive delays
-  // enter ordinary queues; positive delays share the reusable-timer heap.
+  // Publish a delayed one-shot task or return null if empty/stopped. Always
+  // creates a DelayedTask, never an ImmediateTask. Nonpositive delays enter
+  // scheduled-node queues in the ordinary phase; positive delays share the
+  // reusable-timer heap.
   // Store a decayed concrete callable together with its node. The shared_ptr
   // retains the concrete deleter when converted to ScheduledTask ownership;
   // ScheduledTask therefore needs no virtual destructor for this path.
   template <class Callback>
     requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
              std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
-  std::shared_ptr<ScheduledTask> Post(Callback&& callback,
-                                      base::TimeDelta delay,
-                                      const bool* run_allowed = nullptr) {
+  std::shared_ptr<ScheduledTask> PostDelay(Callback&& callback,
+                                           base::TimeDelta delay,
+                                           const bool* run_allowed = nullptr) {
     const bool owner = IsOwner();
-    auto task =
-        MakeTask(std::forward<Callback>(callback), delay, owner, run_allowed);
-    if (!task || !Submit(task, delay, owner)) {
+    auto task = MakeDelayedTask(std::forward<Callback>(callback), delay, owner,
+                                run_allowed);
+    if (!task || !SubmitDelay(task, delay, owner)) {
       return nullptr;
     }
     return task;
   }
-  // Executor does not expose a cancellation handle. Transfer the sole node
-  // reference into its queue instead of creating and discarding a second one.
-  // Its caller guarantees valid admission and quiesces producers before Stop.
-  template <class Callback>
-  void PostDetached(Callback&& callback, const bool* run_allowed, bool owner) {
-#ifndef NDEBUG
-    if (IsEmptyCallback(callback) || !accepting()) {
-      throw std::logic_error("Executor EventLoop rejected dispatch");
+
+  // Shared publication path for public PostTask, Yield and Executor.
+  // Scoped submissions retain cancellation and cross-thread pending queries.
+  // Executor uses Scoped=false: it only needs admission, not a temporary
+  // handle.
+  template <bool Scoped = true, class Callback>
+    requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
+             std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
+  [[nodiscard]] std::conditional_t<Scoped, ScopedImmediateTask, bool>
+  PostImmediate(Callback&& callback,
+                const bool* run_allowed = nullptr,
+                bool* wake_required = nullptr) {
+    if (IsEmptyCallback(callback)) {
+      return {};
     }
+    if (!accepting()) {
+      DiscardCallback(std::forward<Callback>(callback));
+      return {};
+    }
+    if constexpr (Scoped) {
+      const bool owner = IsOwner();
+      if (wake_required) {
+        *wake_required = !owner;
+      }
+      OnceCallback task(std::forward<Callback>(callback));
+      return SubmitScopedImmediate(std::move(task), run_allowed, owner);
+    } else {
+      // The accepting acquire publishes Bind's immutable lifetime/owner fields.
+      // It also rejects pre-Bind calls, so no second bound acquire is needed.
+      const bool owner = lifetime_->owner == std::this_thread::get_id();
+      // EventLoop consumes this only after successful admission. Publication
+      // still rechecks acceptance, including a constructor reentering Stop.
+      if (wake_required) {
+        *wake_required = !owner;
+      }
+#if defined(__linux__)
+      if constexpr (OnceCallback::CanEmplaceTrivial<Callback>) {
+        return SubmitImmediate<Scoped>(std::forward<Callback>(callback),
+                                       run_allowed, owner, wake_required);
+      }
 #endif
-    auto task = AllocateTask(std::forward<Callback>(callback), TimeDelta::Zero(),
-                            owner, run_allowed);
-    SubmitDetached(task, owner);
+      OnceCallback task(std::forward<Callback>(callback));
+      return SubmitImmediate<Scoped>(std::move(task), run_allowed, owner,
+                                     wake_required);
+    }
   }
   // Owner-only reusable node creation; initially absent from the deadline heap.
   template <class Callback>
@@ -115,10 +150,12 @@ class TaskScheduler {
   void RunTasksAfterWait();
   // Extract finite deadlines <= now with sequence <= cutoff in heap order.
   // Scheduling order, not task type, breaks ties between equal deadlines.
-  void TakeReady(Timestamp now, uint64_t cutoff, std::vector<ReadyTask>& ready);
+  void TakeReady(Timestamp now,
+                 uint64_t cutoff,
+                 std::vector<ReadyScheduledTask>& ready);
   // Execute only entries whose pending flag and captured generation still
   // match. Clearing ready afterwards releases its temporary ownership.
-  void RunReady(std::vector<ReadyTask>& ready);
+  void RunReady(std::vector<ReadyScheduledTask>& ready);
   bool HasTimers() const { return !heap_.empty(); }
   // Zero if new submissions need a turn, infinity if no finite wake is needed,
   // otherwise the earliest heap deadline. This does not consume submissions.
@@ -132,10 +169,17 @@ class TaskScheduler {
   // Reject new posts and cancel one-shot tasks, including ordinary snapshots.
   // Existing reusable timers remain available for shutdown/drain logic.
   void Stop();
-  // An observation only: Submit checks again at the publication boundary to
+  // An observation only: submission checks again at the publication boundary to
   // handle a producer racing with Stop. Acceptance never transitions back to
   // true.
   bool accepting() const { return accepting_.load(std::memory_order_acquire); }
+  // Binding must already be published to this caller. Owner identity is
+  // immutable until destruction; this avoids acquiring the same publication
+  // twice when EventLoop::IsBound or Executor's admission contract did so.
+  std::thread::id owner_thread() const {
+    BASE_DCHECK(bound_.load(std::memory_order_relaxed));
+    return lifetime_->owner;
+  }
   bool IsOwner() const {
     return bound_.load(std::memory_order_acquire) &&
            std::this_thread::get_id() == lifetime_->owner;
@@ -146,10 +190,10 @@ class TaskScheduler {
 
  private:
   template <class Callback>
-  std::shared_ptr<ScheduledTask> MakeTask(Callback&& callback,
-                                          TimeDelta delay,
-                                          bool owner,
-                                          const bool* run_allowed) {
+  std::shared_ptr<ScheduledTask> MakeDelayedTask(Callback&& callback,
+                                                 TimeDelta delay,
+                                                 bool owner,
+                                                 const bool* run_allowed) {
     if (IsEmptyCallback(callback)) {
       return nullptr;
     }
@@ -157,15 +201,15 @@ class TaskScheduler {
       DiscardCallback(std::forward<Callback>(callback));
       return nullptr;
     }
-    return AllocateTask(std::forward<Callback>(callback), delay, owner,
-                        run_allowed);
+    return AllocateDelayedTask(std::forward<Callback>(callback), delay, owner,
+                               run_allowed);
   }
   template <class Callback>
-  std::shared_ptr<ScheduledTask> AllocateTask(Callback&& callback,
-                                             TimeDelta delay,
-                                             bool owner,
-                                             const bool* run_allowed) {
-    using Node = CallableTask<std::decay_t<Callback>>;
+  std::shared_ptr<ScheduledTask> AllocateDelayedTask(Callback&& callback,
+                                                     TimeDelta delay,
+                                                     bool owner,
+                                                     const bool* run_allowed) {
+    using Node = DelayedTask<std::decay_t<Callback>>;
     auto task =
         (delay > TimeDelta::Zero() || owner)
             ? std::allocate_shared<Node>(
@@ -177,14 +221,85 @@ class TaskScheduler {
   }
   // Publish a fully constructed callback node. Assign lifetime, deadline and
   // sequence here so every concrete callback type shares the same policy.
-  bool Submit(std::shared_ptr<ScheduledTask>& task,
-              base::TimeDelta delay,
-              bool owner);
-  // Immediate Executor publication; release omits admission diagnostics.
-  void SubmitDetached(std::shared_ptr<ScheduledTask>& task, bool owner);
+  bool SubmitDelay(std::shared_ptr<ScheduledTask>& task,
+                   base::TimeDelta delay,
+                   bool owner);
+  // Keep scoped capture construction/publication out of each I/O caller.
+  ScopedImmediateTask SubmitScopedImmediate(OnceCallback&& task,
+                                            const bool* run_allowed,
+                                            bool owner);
+  template <bool Scoped, class Callback>
+  std::conditional_t<Scoped, ScopedImmediateTask, bool> SubmitImmediate(
+      Callback&& callback,
+      const bool* run_allowed,
+      bool owner,
+      bool* wake_required) {
+    using Result = std::conditional_t<Scoped, ScopedImmediateTask, bool>;
+    auto publish = [&](ImmediateTaskQueue& queue)
+#if defined(__linux__)
+                       __attribute__((always_inline))
+#endif
+    -> Result {
+#if defined(__linux__)
+      if constexpr (OnceCallback::CanEmplaceTrivial<Callback>) {
+        queue.emplace_trivial(NextSequence(), run_allowed,
+                              std::forward<Callback>(callback), Scoped);
+      } else
+#endif
+      {
+        queue.emplace_back(NextSequence(), run_allowed,
+                           std::forward<Callback>(callback), Scoped);
+      }
+      if constexpr (Scoped) {
+        // Capture identity/query state while the producer lock is still held.
+        return {&queue.back(), lifetime_};
+      } else {
+        return true;
+      }
+    };
+    // The owner observes its own Stop writes, including reentrant construction;
+    // producers serialize this final check with Stop using the queue mutex.
+    if (owner) {
+      if (!accepting_.load(std::memory_order_relaxed)) {
+        return {};
+      }
+      auto result = publish(*owner_queue_);
+      owner_immediate_pending_ = true;
+      return result;
+    }
+    std::lock_guard<std::mutex> lock(submissions_mutex_);
+    if (!accepting_.load(std::memory_order_relaxed)) {
+      return {};
+    }
+    // The first accepted entry guarantees a wake; later entries are covered by
+    // that publication while this same mutex prevents the owner taking it.
+    // Use actual queue size: a prior failed allocation can leave only an
+    // ingress hint, with no accepted entry and therefore no promised wake.
+    if (wake_required) {
+      *wake_required = immediate_->submitted.empty();
+    }
+    submissions_pending_.store(true, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    return publish(immediate_->submitted);
+  }
+  // Immediate queues own callback storage separately from delayed nodes.
+  bool RunImmediateTasks();
+  bool RunImmediateBatch(ImmediateTaskQueue& queue);
+  bool RunImmediateMerged();
+  bool RunMixedTasks();
+  void RunImmediate(ImmediateTask& entry);
   // A common ordering source for owner posts, producer posts and timer rearms.
   // The counter gives unique order; queue locks provide producer publication.
-  uint64_t NextSequence();
+  uint64_t NextSequence() {
+    // Relaxed RMWs assign unique IDs and extend the hypothetical release
+    // sequence used by submission ingress fences. The publication mutex, rather
+    // than this counter, still protects producer-written task fields.
+    const uint64_t value =
+        next_sequence_.fetch_add(1, std::memory_order_relaxed);
+    // Wrapping would break both FIFO merges and cutoff comparisons.
+    BASE_CHECK_NE(value, UINT64_MAX);
+    return value;
+  }
   // Execute one pending one-shot task, or cancel it if Stop has been requested.
   // Its caller must retain ownership throughout capture invocation/destruction.
   void RunTask(ScheduledTask& task);
@@ -215,6 +330,30 @@ class TaskScheduler {
   std::atomic<bool> bound_{false};
   std::atomic<bool> accepting_{false};
   bool closed_ = false;
+  // The existing cache-line padding holds this pointer and owner-only hints.
+  // Turns containing only delayed tasks need not inspect immediate queues.
+  bool owner_immediate_pending_ = false;
+  bool immediate_batch_pending_ = false;
+  struct ImmediateTaskQueues {
+    // Initially receives immediate tasks posted by the event-loop owner thread.
+    // Swapping owner_queue_ and owner_batch_ exchanges its role with
+    // owner_batch.
+    ImmediateTaskQueue owner;
+    // Receives immediate tasks posted by other threads under
+    // submissions_mutex_.
+    ImmediateTaskQueue submitted;
+    // Initially holds owner-thread submissions selected for the current turn.
+    // Its role alternates with owner; owner_batch_ identifies the active batch.
+    ImmediateTaskQueue owner_batch;
+    // Holds cross-thread submissions selected for the current turn. BeginTurn
+    // swaps it with submitted under the mutex; the owner executes it unlocked.
+    ImmediateTaskQueue submitted_batch;
+  };
+  std::unique_ptr<ImmediateTaskQueues> immediate_;
+  // Stable storage, cheap owner/batch role exchange. No additional allocation
+  // or pointer indirection on the hot owner publication path.
+  ImmediateTaskQueue* owner_queue_ = nullptr;
+  ImmediateTaskQueue* owner_batch_ = nullptr;
   // Keep sequence writes off the acceptance/owner metadata cache line.
   alignas(64) std::atomic<uint64_t> next_sequence_{1};
   // The lock protects cross-thread publication and BeginTurn/Stop handoff.

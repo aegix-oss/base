@@ -75,7 +75,7 @@ lifetime and thread restrictions.
 DelayedAwaiter and yield objects must be constructed and awaited on the owning Executor
 thread, and cannot outlive the loop. Their callbacks never access the awaiter
 after resuming it, since resumption may destroy its coroutine frame.
-`DelayedAwaiter` uses a one-shot `PostDelayedTask` held by `ScopedTask`, which cancels the
+`DelayedAwaiter` uses a one-shot `PostDelayedTask` held by `ScopedDelayedTask`, which cancels the
 continuation when the wait is cancelled or destroyed. Nonpositive delays use
 the ordinary task queue; positive delays share the scheduler's timer heap.
 

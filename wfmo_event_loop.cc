@@ -54,8 +54,10 @@ void WfmoEventLoop::WakeUp() {
   if (!IsBound()) {
     return;
   }
-  if (wake_pending_.load(std::memory_order_acquire) ||
-      wake_pending_.exchange(true, std::memory_order_acq_rel)) {
+  // Every coalesced wake publishes preceding task/lifecycle changes. OnWake's
+  // acquire exchange observes the last producer in this release sequence.
+  // A read-only true shortcut cannot publish changes made by that producer.
+  if (wake_pending_.exchange(true, std::memory_order_release)) {
     return;
   }
   if (!SetEvent(wake_)) {
@@ -228,7 +230,7 @@ base::Status WfmoEventLoop::DispatchWaitResult(DWORD result) {
   if (index >= socket_count) {
     socket_ready_streak_ = 0;
     if (index == socket_count) {
-      wake_pending_.store(false, std::memory_order_release);
+      (void)wake_pending_.exchange(false, std::memory_order_acquire);
     } else {
       armed_deadline_ = Timestamp::Infinite();
     }

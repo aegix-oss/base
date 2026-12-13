@@ -50,6 +50,8 @@ class KqueueEventLoop final : public EventLoop {
   // Recompute relative time after EINTR; dispatch native callbacks before
   // returning to EventLoop's shared socket/timer processing phases.
   base::Status Wait(Timestamp deadline) override;
+  // Keep task-only polling out of the native wait stack frame.
+  base::Status WaitAndDispatchEvents(Timestamp deadline);
   static void OnWake(NativeCompletionEvent* event);
   base::Status AddSocketWatch(SocketFd fd, uint64_t id,
                               SocketEventMask events) override;
@@ -70,7 +72,6 @@ class KqueueEventLoop final : public EventLoop {
   int port_ = -1;
   // Once native I/O is registered, or the handle is exposed to an adapter,
   // always poll it. A task-only loop has only our coalesced wake to consume.
-  mutable std::atomic<bool> native_io_used_{false};
 
  private:
   struct SocketWatch {

@@ -8,6 +8,7 @@
 
 namespace base {
 namespace internal {
+
 TaskScheduler::TaskScheduler(const Clock& clock) : clock_(clock) {}
 
 TaskScheduler::~TaskScheduler() {
@@ -17,6 +18,9 @@ TaskScheduler::~TaskScheduler() {
 void TaskScheduler::Bind() {
   BASE_CHECK(!bound_.load(std::memory_order_relaxed));
   lifetime_ = std::make_shared<SchedulerLifetime>();
+  immediate_ = std::make_unique<ImmediateTaskQueues>();
+  owner_queue_ = &immediate_->owner;
+  owner_batch_ = &immediate_->owner_batch;
   lifetime_->owner = std::this_thread::get_id();
   lifetime_->scheduler.store(this);
   bound_.store(true, std::memory_order_release);
@@ -29,6 +33,7 @@ void TaskScheduler::Close() {
     return;
   }
   closed_ = true;
+  lifetime_->cancellation_slots_valid.store(false, std::memory_order_release);
   accepting_.store(false);
   // Surviving handles must stop calling into this scheduler before clearing
   // captures, whose destructors may themselves release other task handles.
@@ -43,6 +48,10 @@ void TaskScheduler::Close() {
       }
     }
   };
+  owner_queue_->clear();
+  immediate_->submitted.clear();
+  owner_batch_->clear();
+  immediate_->submitted_batch.clear();
   cancel_all(owner_tasks_);
   cancel_all(submitted_tasks_);
   cancel_all(owner_task_batch_);
@@ -110,6 +119,12 @@ void TaskScheduler::Cancel(ScheduledTask& task) {
 uint64_t TaskScheduler::BeginTurn() {
   BASE_DCHECK(IsOwner());
   BASE_DCHECK(owner_task_batch_.empty() && submitted_task_batch_.empty());
+  BASE_DCHECK(owner_batch_->empty() && immediate_->submitted_batch.empty());
+  immediate_batch_pending_ = owner_immediate_pending_;
+  if (owner_immediate_pending_) {
+    std::swap(owner_queue_, owner_batch_);
+    owner_immediate_pending_ = false;
+  }
   uint64_t cutoff = sequence();
   if (!submissions_pending_.load(std::memory_order_relaxed)) {
     // A producer announces ingress before allocating its sequence. The release
@@ -123,6 +138,10 @@ uint64_t TaskScheduler::BeginTurn() {
   {
     std::lock_guard<std::mutex> lock(submissions_mutex_);
     submitted_task_batch_.swap(submitted_tasks_);
+    if (!immediate_->submitted.empty()) {
+      immediate_->submitted_batch.swap(immediate_->submitted);
+      immediate_batch_pending_ = true;
+    }
     incoming_delayed_tasks_.swap(submitted_delayed_tasks_);
     submissions_pending_.store(false, std::memory_order_release);
     // Cross-thread sequence assignment and publication use this same lock.
@@ -141,6 +160,9 @@ uint64_t TaskScheduler::BeginTurn() {
 
 bool TaskScheduler::RunTasks() {
   BASE_DCHECK(IsOwner());
+  if (immediate_batch_pending_) {
+    return RunImmediateTasks();
+  }
   auto owner = owner_task_batch_.begin();
   auto producer = submitted_task_batch_.begin();
   const auto owner_end = owner_task_batch_.end();
@@ -173,7 +195,7 @@ bool TaskScheduler::RunTasks() {
 
 void TaskScheduler::RunTasksAfterWait() {
   BASE_DCHECK(IsOwner());
-  if (!owner_tasks_.empty() ||
+  if (!owner_tasks_.empty() || owner_immediate_pending_ ||
       !submissions_pending_.load(std::memory_order_acquire)) {
     return;
   }
@@ -183,7 +205,7 @@ void TaskScheduler::RunTasksAfterWait() {
 
 void TaskScheduler::TakeReady(Timestamp now,
                               uint64_t cutoff,
-                              std::vector<ReadyTask>& ready) {
+                              std::vector<ReadyScheduledTask>& ready) {
   BASE_DCHECK(IsOwner());
   ready.clear();
   deferred_.clear();
@@ -226,7 +248,7 @@ void TaskScheduler::TakeReady(Timestamp now,
   deferred_.clear();
 }
 
-void TaskScheduler::RunReady(std::vector<ReadyTask>& ready) {
+void TaskScheduler::RunReady(std::vector<ReadyScheduledTask>& ready) {
   for (auto& entry : ready) {
     auto& task = entry.task;
     if (!task->pending.load() || task->generation != entry.generation) {
@@ -253,7 +275,7 @@ Timestamp TaskScheduler::NextDeadline() const {
     // sends a wakeup even if this observation finds no outstanding submissions.
     return Timestamp::Zero();
   }
-  if (!owner_tasks_.empty()) {
+  if (!owner_tasks_.empty() || owner_immediate_pending_) {
     return Timestamp::Zero();
   }
   return heap_.empty() ? Timestamp::Infinite() : heap_[0]->deadline;
@@ -261,6 +283,11 @@ Timestamp TaskScheduler::NextDeadline() const {
 
 void TaskScheduler::Stop() {
   BASE_CHECK(IsOwner());
+  // Close owns queue cleanup; capture destruction may request Stop again.
+  if (closed_) {
+    return;
+  }
+  lifetime_->cancellation_slots_valid.store(false, std::memory_order_release);
   std::vector<std::shared_ptr<ScheduledTask>> cancel;
   {
     std::lock_guard<std::mutex> lock(submissions_mutex_);
@@ -271,6 +298,20 @@ void TaskScheduler::Stop() {
                   std::make_move_iterator(submitted_delayed_tasks_.end()));
     submitted_delayed_tasks_.clear();
     submissions_pending_.store(false, std::memory_order_release);
+  }
+  owner_immediate_pending_ = false;
+  // Admission is closed and producer publication has left the lock. Clear
+  // pending queues in place: Cancel() may currently be destroying an inline
+  // capture whose destructor reentered Stop, so its slot must not be freed.
+  owner_queue_->clear();
+  immediate_->submitted.clear();
+  // Active snapshots retain both their slots and iteration bounds. RunImmediate
+  // has detached the running capture before entering user code.
+  for (auto* queue : {owner_batch_, &immediate_->submitted_batch}) {
+    for (auto& entry : *queue) {
+      entry.MarkNotPending();
+      auto callback = std::move(entry.callback);
+    }
   }
   cancel.insert(cancel.end(), owner_tasks_.begin(), owner_tasks_.end());
   cancel.insert(cancel.end(), owner_task_batch_.begin(),
@@ -294,9 +335,9 @@ void TaskScheduler::Stop() {
   owner_tasks_.clear();
 }
 
-bool TaskScheduler::Submit(std::shared_ptr<ScheduledTask>& task,
-                           base::TimeDelta delay,
-                           bool owner) {
+bool TaskScheduler::SubmitDelay(std::shared_ptr<ScheduledTask>& task,
+                                base::TimeDelta delay,
+                                bool owner) {
   if (!accepting()) {
     return false;
   }
@@ -336,38 +377,129 @@ bool TaskScheduler::Submit(std::shared_ptr<ScheduledTask>& task,
   return true;
 }
 
-void TaskScheduler::SubmitDetached(std::shared_ptr<ScheduledTask>& task,
-                                   bool owner) {
-  task->deadline = Timestamp::Zero();
+ScopedImmediateTask TaskScheduler::SubmitScopedImmediate(OnceCallback&& task,
+                                                   const bool* run_allowed,
+                                                   bool owner) {
   if (owner) {
-    task->sequence = NextSequence();
-    task->pending.store(true, std::memory_order_release);
-    owner_tasks_.push_back(std::move(task));
-  } else {
-    std::lock_guard<std::mutex> lock(submissions_mutex_);
-#ifndef NDEBUG
     if (!accepting()) {
-      throw std::logic_error("Executor EventLoop rejected dispatch");
+      return {};
     }
-#endif
-    // Match Submit's ingress-hint/sequence publication ordering. The caller
-    // guarantees this publication finishes before Stop or Close begins.
-    submissions_pending_.store(true, std::memory_order_relaxed);
-    std::atomic_thread_fence(std::memory_order_release);
-    task->sequence = NextSequence();
-    task->pending.store(true, std::memory_order_release);
-    submitted_tasks_.push_back(std::move(task));
+    owner_queue_->emplace_back(NextSequence(), run_allowed, std::move(task));
+    owner_immediate_pending_ = true;
+    return {&owner_queue_->back(), lifetime_};
+  }
+  std::lock_guard<std::mutex> lock(submissions_mutex_);
+  if (!accepting()) {
+    return {};
+  }
+  submissions_pending_.store(true, std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_release);
+  immediate_->submitted.emplace_back(NextSequence(), run_allowed,
+                                     std::move(task));
+  // Capture the slot identity and query state before publishing this batch to
+  // the owner, which may execute and reuse its storage as soon as we unlock.
+  return {&immediate_->submitted.back(), lifetime_};
+}
+
+void TaskScheduler::RunImmediate(ImmediateTask& entry) {
+  entry.MarkNotPending();
+  if (entry.callback && accepting_.load(std::memory_order_relaxed) &&
+      (!entry.run_allowed || *entry.run_allowed)) {
+    // Run consumes the erased capture before invoking user code. Stop can
+    // therefore clear this same slot without destroying the active callback.
+    entry.callback.Run();
+  } else {
+    entry.callback.Reset();
   }
 }
 
-uint64_t TaskScheduler::NextSequence() {
-  // Relaxed RMWs assign unique IDs and extend the hypothetical release sequence
-  // used by Submit's ingress fence. The publication mutex, rather than this
-  // counter, still protects producer-written task fields.
-  const uint64_t value = next_sequence_.fetch_add(1, std::memory_order_relaxed);
-  // Wrapping would break both FIFO merges and cutoff comparisons.
-  BASE_CHECK_NE(value, UINT64_MAX);
-  return value;
+bool TaskScheduler::RunImmediateTasks() {
+  if (!owner_task_batch_.empty() || !submitted_task_batch_.empty()) {
+    return RunMixedTasks();
+  }
+  if (immediate_->submitted_batch.empty()) {
+    return RunImmediateBatch(*owner_batch_);
+  }
+  if (owner_batch_->empty()) {
+    return RunImmediateBatch(immediate_->submitted_batch);
+  }
+  return RunImmediateMerged();
+}
+
+bool TaskScheduler::RunImmediateBatch(ImmediateTaskQueue& queue) {
+  for (size_t i = 0, size = queue.size(); i != size; ++i) {
+    RunImmediate(queue[i]);
+  }
+  queue.clear_consumed();
+  immediate_batch_pending_ = false;
+  return true;
+}
+
+bool TaskScheduler::RunImmediateMerged() {
+  auto owner = owner_batch_->begin();
+  auto producer = immediate_->submitted_batch.begin();
+  const auto owner_end = owner_batch_->end();
+  const auto producer_end = immediate_->submitted_batch.end();
+  while (owner != owner_end && producer != producer_end) {
+    auto& entry = owner->sequence < producer->sequence ? *owner++ : *producer++;
+    RunImmediate(entry);
+  }
+  for (; owner != owner_end; ++owner) {
+    RunImmediate(*owner);
+  }
+  for (; producer != producer_end; ++producer) {
+    RunImmediate(*producer);
+  }
+  owner_batch_->clear_consumed();
+  immediate_->submitted_batch.clear_consumed();
+  immediate_batch_pending_ = false;
+  return true;
+}
+
+bool TaskScheduler::RunMixedTasks() {
+  size_t offsets[4]{};
+  const size_t sizes[] = {owner_task_batch_.size(),
+                          submitted_task_batch_.size(), owner_batch_->size(),
+                          immediate_->submitted_batch.size()};
+  for (;;) {
+    uint64_t sequence = UINT64_MAX;
+    int selected = -1;
+    for (int i = 0; i != 4; ++i) {
+      if (offsets[i] == sizes[i]) {
+        continue;
+      }
+      const auto candidate =
+          i == 0   ? owner_task_batch_[offsets[i]]->sequence
+          : i == 1 ? submitted_task_batch_[offsets[i]]->sequence
+          : i == 2 ? (*owner_batch_)[offsets[i]].sequence
+                   : immediate_->submitted_batch[offsets[i]].sequence;
+      if (candidate < sequence) {
+        sequence = candidate;
+        selected = i;
+      }
+    }
+    if (selected < 0) {
+      break;
+    }
+    const size_t index = offsets[selected]++;
+    if (selected < 2) {
+      auto& task = selected == 0 ? owner_task_batch_[index]
+                                 : submitted_task_batch_[index];
+      RunTask(*task);
+      if (selected == 0) {
+        task.reset();
+      }
+    } else {
+      RunImmediate(selected == 2 ? (*owner_batch_)[index]
+                                 : immediate_->submitted_batch[index]);
+    }
+  }
+  owner_task_batch_.clear();
+  submitted_task_batch_.clear();
+  owner_batch_->clear_consumed();
+  immediate_->submitted_batch.clear_consumed();
+  immediate_batch_pending_ = false;
+  return true;
 }
 
 void TaskScheduler::RunTask(ScheduledTask& task) {

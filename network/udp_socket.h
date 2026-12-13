@@ -3,6 +3,7 @@
 
 #include <array>
 #include <memory>
+#include "base/immediate_task.h"
 #include "base/network/socket.h"
 #include "base/network/socket_queue.h"
 #include "base/network/socket_subscription.h"
@@ -206,7 +207,7 @@ class UdpSocket final : public Socket {
   // Advance the send queue, preserving partial prefixes and blocked sends.
   void DriveSend();
   // Deliver/arm receive operations within the configured dispatch budget.
-  void DriveReceive();
+  void DriveReceive(size_t& send_budget);
   // Issue one receive; true means a result is ready for deferred delivery.
   bool PrepareReceive();
   // Detach a one-shot waiter or invoke the subscription in place. Self-stop and
@@ -218,9 +219,10 @@ class UdpSocket final : public Socket {
   void SendCompleted(int error, size_t bytes);
   // Map a confirmed native prefix/group to individual logical packet results.
   void CompleteSend(SendOperation&, size_t count, int error, size_t bytes);
-  // Deliver a finite snapshot of completed batches; newly queued callbacks
-  // wait.
-  void DispatchSends();
+  // Deliver completed batches within the current Pump budget. A callback may
+  // submit another send, but its completion runs only after that callback
+  // returns. The shared budget also covers sends completed during receive.
+  void DispatchSends(size_t& send_budget);
   // Mark closed only after native I/O and socket-dependent dispatch retire,
   // then move the final callback into independent storage that may destroy the
   // socket.
@@ -254,6 +256,11 @@ class UdpSocket final : public Socket {
   IoResult TrySend(const Datagram&,
                    size_t segment_size = 0,
                    bool allow_pending = true);
+#ifndef _WIN32
+  // Scatter/gather and ancillary-data fallback; plain single-buffer sends use
+  // sendto without constructing the larger message/control stack frame.
+  IoResult TrySendMessage(const Datagram&, size_t segment_size);
+#endif
   // Try a compatible grouped/mmsg prefix. count reports logical packets covered
   // by this attempt; unsupported Auto features fall back without resending
   // data.
@@ -319,9 +326,9 @@ class UdpSocket final : public Socket {
   Status receive_status_;
   bool send_blocked_ = false;
   bool pumping_ = false;  // Owner-thread guard beside hot receive flags.
-  ScopedTask
+  ScopedImmediateTask
       pump_task_;  // At most one queued progress task for this transport.
-  ScopedTask retry_;
+  ScopedDelayedTask retry_;
   unsigned retry_ms_ = 1;
 };
 

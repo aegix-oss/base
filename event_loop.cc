@@ -129,10 +129,9 @@ Status EventLoop::Initialize() {
 
 void EventLoop::Uninitialize() noexcept {}
 
-ScopedTask EventLoop::RejectEmptyTask() {
+void EventLoop::ReportEmptyTask() {
   BASE_LOG_EVERY_N_SEC(Warning, 5,
-                       "EventLoop::PostDelayedTask rejected an empty task");
-  return {};
+                       "EventLoop task submission rejected an empty callback");
 }
 
 Status EventLoop::ValidateTimer(bool empty) {
@@ -311,7 +310,7 @@ base::Status EventLoop::ArtificiallyNotifyEvent(SocketFd fd,
 }
 
 base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
-  if (!IsBound() || !scheduler_.IsOwner()) {
+  if (!IsBound() || std::this_thread::get_id() != scheduler_.owner_thread()) {
     return FailedPreconditionError(
         "EventLoop RunOnce requires its bound owner");
   }
@@ -340,15 +339,34 @@ base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
   // after the ordinary batch: older timers can expire while that batch runs.
   // Cancellation removes their heap entries; a rearm gets a sequence beyond
   // cutoff and cannot reintroduce the old generation into this turn.
-  PrepareArtificialEvents();
+  if (!artificial_sockets_.empty()) {
+    PrepareArtificialEvents();
+  }
   const uint64_t cutoff = scheduler.BeginTurn();
   const bool ran_tasks = scheduler.RunTasks();
+#if defined(__linux__) || defined(__APPLE__)
+  // This is the same no-user-I/O poll that the epoll/kqueue Wait wrapper would
+  // skip. Recheck after callbacks, which may register timers, hooks or I/O.
+  // Public owner/reentrancy checks and the frozen task turn remain unchanged.
+  if (ran_tasks && !native_io_used_.load(std::memory_order_relaxed) &&
+      !scheduler.HasTimers() && ready_.empty() &&
+      execution_registrations_.empty() && execution_snapshot_.empty()) {
+    BASE_DCHECK(pending_sockets_.empty() && artificial_sockets_.empty() &&
+                socket_batch_.empty());
+    return base::OkStatus();
+  }
+#endif
   if (scheduler.HasTimers()) {
     scheduler.TakeReady(clock().Now(), cutoff, ready_);
   }
   const bool had_tasks = ran_tasks || !ready_.empty();
-  scheduler.RunReady(ready_);
-  const Timestamp execution_deadline = RunExecutions();
+  if (!ready_.empty()) {
+    scheduler.RunReady(ready_);
+  }
+  const Timestamp execution_deadline =
+      execution_registrations_.empty() && execution_snapshot_.empty()
+          ? Timestamp::Infinite()
+          : RunExecutions();
   // After doing work, poll I/O instead of sleeping before returning control to
   // the caller. Only query the submission queue when a blocking wait is
   // possible.
@@ -365,7 +383,9 @@ base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
     // that queued owner work prevent this handoff from overtaking that work.
     scheduler.RunTasksAfterWait();
   }
-  status.Update(DispatchSocketEvents());
+  if (!pending_sockets_.empty() || !socket_batch_.empty()) {
+    status.Update(DispatchSocketEvents());
+  }
   if (!status.ok()) {
     return status;
   }
@@ -374,8 +394,12 @@ base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
   if (scheduler.HasTimers()) {
     scheduler.TakeReady(clock().Now(), cutoff, ready_);
   }
-  scheduler.RunReady(ready_);
-  RunExecutions();
+  if (!ready_.empty()) {
+    scheduler.RunReady(ready_);
+  }
+  if (!execution_registrations_.empty() || !execution_snapshot_.empty()) {
+    RunExecutions();
+  }
   return base::OkStatus();
 }
 
@@ -522,18 +546,6 @@ base::Status EventLoop::DispatchSocketEvents() {
   }
   socket_batch_.clear();
   return result;
-}
-
-ScopedTask EventLoop::FinishPost(
-    std::shared_ptr<internal::ScheduledTask> task) {
-  if (!task) {
-    LOGD("EventLoop::PostDelayedTask rejected: loop stopped");
-  }
-  // The owner observes its submissions before its next blocking wait.
-  if (task && !IsOnLoopThread()) {
-    WakeUp();
-  }
-  return ScopedTask(std::move(task));
 }
 
 base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(const Clock& clock) {

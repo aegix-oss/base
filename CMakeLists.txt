@@ -42,6 +42,7 @@ add_library(base STATIC
   check.cc
   event_loop.cc
   executor.cc
+  immediate_task.cc
   task.cc
   logging.cc
   status.cc

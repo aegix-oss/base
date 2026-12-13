@@ -88,8 +88,10 @@ void KqueueEventLoop::WakeUp() {
   }
   // One pending EVFILT_USER notification is enough to make the owner inspect
   // all published tasks. Do not issue a kevent change for every producer post.
-  if (wake_pending_.load(std::memory_order_acquire) ||
-      wake_pending_.exchange(true, std::memory_order_acq_rel)) {
+  // Every coalesced wake publishes preceding task/lifecycle changes. OnWake's
+  // acquire exchange observes the last producer in this release sequence.
+  // A read-only true shortcut cannot publish changes made by that producer.
+  if (wake_pending_.exchange(true, std::memory_order_release)) {
     return;
   }
   struct kevent change;
@@ -106,7 +108,9 @@ void KqueueEventLoop::WakeUp() {
   }
 }
 
-KqueueEventLoop::KqueueEventLoop(const Clock& clock) : EventLoop(clock) {}
+KqueueEventLoop::KqueueEventLoop(const Clock& clock) : EventLoop(clock) {
+  native_io_used_.store(false, std::memory_order_relaxed);
+}
 
 base::Status KqueueEventLoop::Initialize() {
   port_ = kqueue();
@@ -136,6 +140,10 @@ base::Status KqueueEventLoop::Wait(Timestamp deadline) {
       !native_io_used_.load(std::memory_order_relaxed)) {
     return base::OkStatus();
   }
+  return WaitAndDispatchEvents(deadline);
+}
+
+base::Status KqueueEventLoop::WaitAndDispatchEvents(Timestamp deadline) {
   struct kevent events[64];
   const bool infinite = deadline.IsInfinite();
   const bool poll = deadline == Timestamp::Zero();
@@ -174,7 +182,7 @@ base::Status KqueueEventLoop::Wait(Timestamp deadline) {
 
 void KqueueEventLoop::OnWake(NativeCompletionEvent* event) {
   auto* wake = static_cast<Notification*>(event->udata);
-  wake->loop->wake_pending_.store(false, std::memory_order_release);
+  (void)wake->loop->wake_pending_.exchange(false, std::memory_order_acquire);
 }
 
 base::Status KqueueEventLoop::AddSocketWatch(SocketFd fd,

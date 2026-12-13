@@ -130,8 +130,10 @@ void EpollEventLoop::WakeUp() {
   if (!IsBound()) {
     return;
   }
-  if (wake_pending_.load(std::memory_order_acquire) ||
-      wake_pending_.exchange(true, std::memory_order_acq_rel)) {
+  // Every coalesced wake publishes preceding task/lifecycle changes. OnWake's
+  // acquire exchange observes the last producer in this release sequence.
+  // A read-only true shortcut cannot publish changes made by that producer.
+  if (wake_pending_.exchange(true, std::memory_order_release)) {
     return;
   }
   const uint64_t value = 1;
@@ -148,7 +150,9 @@ void EpollEventLoop::WakeUp() {
   }
 }
 
-EpollEventLoop::EpollEventLoop(const Clock& clock) : EventLoop(clock) {}
+EpollEventLoop::EpollEventLoop(const Clock& clock) : EventLoop(clock) {
+  native_io_used_.store(false, std::memory_order_relaxed);
+}
 
 base::Status EpollEventLoop::Initialize() {
   port_ = epoll_create1(EPOLL_CLOEXEC);
@@ -210,6 +214,10 @@ base::Status EpollEventLoop::Wait(Timestamp deadline) {
     // coalesced wake pending; the next blocking wait will consume it normally.
     return base::OkStatus();
   }
+  return WaitAndDispatchEvents(deadline);
+}
+
+base::Status EpollEventLoop::WaitAndDispatchEvents(Timestamp deadline) {
   epoll_event events[64];
   int count;
   for (;;) {
@@ -302,7 +310,7 @@ void EpollEventLoop::OnWake(NativeCompletionEvent* event) {
   DrainWakeCounter(wake->completion.fd);
   // A post coalesced before this clear remains visible in scheduler queues.
   // A post after the clear writes a fresh notification for the next wait.
-  wake->loop->wake_pending_.store(false, std::memory_order_release);
+  (void)wake->loop->wake_pending_.exchange(false, std::memory_order_acquire);
 }
 
 void EpollEventLoop::OnTimer(NativeCompletionEvent* event) {

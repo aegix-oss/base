@@ -58,7 +58,7 @@ class DelayedAwaiter {
   EventLoop& loop_;
   TimeDelta delay_ = TimeDelta::Zero();
   std::optional<Timestamp> deadline_;
-  ScopedTask task_;
+  ScopedDelayedTask task_;
 };
 }  // namespace coro
 }  // namespace base

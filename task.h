@@ -58,6 +58,11 @@ class TaskAllocationCache {
 struct alignas(64) SchedulerLifetime {
   ~SchedulerLifetime();
   std::atomic<TaskScheduler*> scheduler{nullptr};
+  // Allows ScopedImmediateTask to inspect its borrowed queue slot.
+  // Stop/Close permanently revoke access before clearing callbacks or releasing
+  // slots. This does not report whether any coroutine or queued callback is
+  // alive.
+  std::atomic<bool> cancellation_slots_valid{true};
   std::thread::id owner;
   TaskAllocationCache* const delayed_allocations = new TaskAllocationCache;
 };
@@ -171,13 +176,15 @@ void DiscardCallback(Callback&& callback) {
 
 // Store the concrete capture with its node. Dispatch owns capture cleanup
 // during execution, so self-cancellation cannot release a running capture.
+// Used by PostDelayedTask, including nonpositive delays. PostTask uses separate
+// ImmediateTask queue storage instead of this shared node.
 template <typename Callback>
-struct CallableTask : ScheduledTask {
+struct DelayedTask : ScheduledTask {
   template <typename F>
-  explicit CallableTask(F&& callback)
+  explicit DelayedTask(F&& callback)
       : stored_callback(std::in_place, std::forward<F>(callback)) {
     dispatch = [](ScheduledTask* task, TaskAction action) {
-      auto& callback = static_cast<CallableTask*>(task)->stored_callback;
+      auto& callback = static_cast<DelayedTask*>(task)->stored_callback;
       if (action == TaskAction::kRun) {
         std::invoke(std::move(*callback));
       } else {
@@ -186,14 +193,14 @@ struct CallableTask : ScheduledTask {
     };
   }
 
-  ~CallableTask() { ClearCallback(); }
+  ~DelayedTask() { ClearCallback(); }
 
   std::optional<Callback> stored_callback;
 };
 
 // Keep the extracted node alive and remember the schedule being delivered.
 // A later Cancel/SetDeadline can invalidate it without editing the ready batch.
-struct ReadyTask {
+struct ReadyScheduledTask {
   std::shared_ptr<ScheduledTask> task;
   uint64_t generation;
 };
@@ -205,19 +212,20 @@ class EventLoop;
 // Move-only cancellation handle for a one-shot EventLoop task. Keeping the
 // handle does not keep the loop alive. Destruction cancels unless detached;
 // moving transfers that responsibility, and move assignment cancels old work.
-class ScopedTask {
+// Returned by PostDelayedTask; PostTask returns ScopedImmediateTask instead.
+class ScopedDelayedTask {
  public:
-  ScopedTask() = default;
+  ScopedDelayedTask() = default;
 
-  ~ScopedTask();
+  ~ScopedDelayedTask();
 
-  ScopedTask(ScopedTask&&) noexcept;
+  ScopedDelayedTask(ScopedDelayedTask&&) noexcept;
 
-  ScopedTask& operator=(ScopedTask&&) noexcept;
+  ScopedDelayedTask& operator=(ScopedDelayedTask&&) noexcept;
 
-  ScopedTask(const ScopedTask&) = delete;
+  ScopedDelayedTask(const ScopedDelayedTask&) = delete;
 
-  ScopedTask& operator=(const ScopedTask&) = delete;
+  ScopedDelayedTask& operator=(const ScopedDelayedTask&) = delete;
 
   // Cancel/destruction before the scheduler is closed require the owner thread,
   // even if the callback has already finished. Idempotent, not preemptive: a
@@ -240,7 +248,7 @@ class ScopedTask {
 
  private:
   friend class EventLoop;
-  explicit ScopedTask(std::shared_ptr<internal::ScheduledTask> task);
+  explicit ScopedDelayedTask(std::shared_ptr<internal::ScheduledTask> task);
   std::shared_ptr<internal::ScheduledTask> task_;
 };
 }  // namespace base

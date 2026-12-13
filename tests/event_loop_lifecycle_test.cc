@@ -20,14 +20,13 @@ void CrossThreadLifecycle() {
     REQUIRE(!loop->IsBound() && !loop->IsOnLoopThread());
     REQUIRE(!loop->PostTask([] { REQUIRE(false); }).IsValid());
     REQUIRE(!loop->CreateTimer([] {}).ok());
-    REQUIRE(!loop->RegisterExecution([] {
-      return base::TimeDelta::Infinite();
-    }).ok());
+    REQUIRE(!loop->RegisterExecution([] { return base::TimeDelta::Infinite(); })
+                 .ok());
     REQUIRE(!loop->RunOnce(base::TimeDelta::Zero()).ok());
     loop->WakeUp();
     std::promise<void> bound, proceed;
     auto proceed_future = proceed.get_future();
-    base::ScopedTask survivor;
+    base::ScopedDelayedTask survivor;
     std::unique_ptr<base::Timer> timer;
     int calls = 0;
     bool released_on_owner = false;
@@ -44,10 +43,10 @@ void CrossThreadLifecycle() {
         std::thread::id owner;
         ~Capture() { released = std::this_thread::get_id() == owner; }
       };
-      auto capture = std::make_unique<Capture>(
-          released_on_owner, std::this_thread::get_id());
+      auto capture = std::make_unique<Capture>(released_on_owner,
+                                               std::this_thread::get_id());
       survivor = loop->PostDelayedTask([capture = std::move(capture)] {},
-                                      base::TimeDelta::FromHours(1));
+                                       base::TimeDelta::FromHours(1));
       auto created = loop->CreateTimer([] {});
       REQUIRE(created.ok());
       timer = std::move(*created);
@@ -64,9 +63,10 @@ void CrossThreadLifecycle() {
     REQUIRE(!loop->Bind().ok());
     REQUIRE(!loop->RunOnce(base::TimeDelta::Zero()).ok());
     loop->PostTask([&] {
-      ++calls;
-      REQUIRE(!loop->Close().ok());  // Cannot close inside active dispatch.
-    }).Detach();
+          ++calls;
+          REQUIRE(!loop->Close().ok());  // Cannot close inside active dispatch.
+        })
+        .Detach();
     proceed.set_value();
     worker.join();
     REQUIRE(!survivor.IsPending());
@@ -83,8 +83,8 @@ void CrossThreadLifecycle() {
 
 class FailingLoop final : public base::EventLoop {
  public:
-  explicit FailingLoop(bool throws) : EventLoop(*base::Clock::Get()),
-                                      throws_(throws) {}
+  explicit FailingLoop(bool throws)
+      : EventLoop(*base::Clock::Get()), throws_(throws) {}
 
   ~FailingLoop() override { CheckClosed(); }
 
@@ -102,7 +102,9 @@ class FailingLoop final : public base::EventLoop {
   base::Status Initialize() override {
     REQUIRE(IsOnLoopThread());
     REQUIRE(!PostTask([] { REQUIRE(false); }).IsValid());
-    if (throws_) throw std::runtime_error("injected initialization failure");
+    if (throws_) {
+      throw std::runtime_error("injected initialization failure");
+    }
     return base::InternalError("injected initialization failure");
   }
 
@@ -113,7 +115,8 @@ class FailingLoop final : public base::EventLoop {
 
   base::Status Wait(base::Timestamp) override { return base::OkStatus(); }
 
-  base::Status AddSocketWatch(base::SocketFd, uint64_t,
+  base::Status AddSocketWatch(base::SocketFd,
+                              uint64_t,
                               base::SocketEventMask) override {
     return base::OkStatus();
   }

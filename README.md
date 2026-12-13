@@ -10,7 +10,7 @@
 - Use `network/udp_socket.h` and `network/tcp_socket.h` for callback or coroutine I/O on the owning Executor. TCP supports connect, accept, stream transfer and half-close; UDP supports datagrams and capability-based batching.
 - Drive an EventLoop with `Executor`, either on the calling thread or on a named worker, using asynchronous `Post()` and synchronous `Invoke()`.
 - Use `base::coro` tasks through `Executor::Spawn()`, `WaitFor()`, `WaitUntil()` and `Yield()`. Coroutine support is enabled by default.
-- Schedule immediate or delayed work with `PostTask()` and `PostDelayedTask()`. The returned `ScopedTask` cancels pending work when destroyed. Keep it on the loop thread for cancellation, or call `Detach()` to let the task run independently of the handle.
+- Schedule immediate work with `PostTask()` returning `ScopedImmediateTask`, or delayed work with `PostDelayedTask()` returning `ScopedDelayedTask`. Both handles cancel pending work when destroyed. Keep them on the loop thread for cancellation, or call `Detach()` to let the task run independently of its handle. Timers remain separate reusable objects created by `CreateTimer()`.
 - Schedule a reusable one-shot timer with `CreateTimer()`. Set its absolute deadline using the loop's monotonic clock, then cancel or rearm it as needed.
 - Read and write binary data, including QUIC variable-length integers, with `ByteReader` and `ByteWriter`. Use `BufferPool` for reusable buffer storage.
 
@@ -30,7 +30,7 @@ Socket readiness is merged before delivery. Registration IDs prevent late events
 
 | Facility | API and behavior |
 | --- | --- |
-| Tasks | `PostTask`, `PostDelayedTask`; thread-safe submission, cancellation through `ScopedTask`, detached fire-and-forget work |
+| Tasks | `PostTask` → `ScopedImmediateTask`; `PostDelayedTask` → `ScopedDelayedTask`; thread-safe submission, scoped cancellation, `Detach` for fire-and-forget work |
 | Timers | `CreateTimer`, absolute deadlines, cancel/rearm; callback or optional `async_wait` |
 | Socket events | Readable/writable/error notifications, registration, removal, rearming and deferred artificial notifications |
 | Protocol progress | `RegisterExecution` hooks before/after native waiting, with a hint for the next wait deadline |

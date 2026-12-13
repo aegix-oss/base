@@ -10,7 +10,7 @@
 - 通过 `network/udp_socket.h`、`network/tcp_socket.h` 在所属 Executor 上使用回调或协程收发。TCP 支持连接、接受连接、字节流及半关闭；UDP 支持报文及按系统能力选择的批量操作。
 - 通过 `Executor` 在当前线程或指定名称的工作线程上驱动 EventLoop，支持异步 `Post()` 和同步 `Invoke()`。
 - 默认启用协程支持，通过 `base::coro` 使用任务与组合操作，提供 `Executor::Spawn()`、`WaitFor()`、`WaitUntil()` 和 `Yield()`，支持协作式取消。
-- 通过 `PostTask()` 和 `PostDelayedTask()` 投递普通任务和延迟任务。返回的 `ScopedTask` 析构时会取消待执行任务。需要取消时，在事件循环线程持有句柄；希望任务独立执行时，调用 `Detach()`。
+- 通过 `PostTask()` 投递即时任务，返回 `ScopedImmediateTask`；通过 `PostDelayedTask()` 投递延迟任务，返回 `ScopedDelayedTask`。两种句柄析构时都会取消待执行任务。需要取消时，在事件循环线程持有句柄；希望任务独立执行时，调用 `Detach()`。定时器仍通过 `CreateTimer()` 创建，使用独立、可重复设置的 `Timer` 对象。
 - 通过 `CreateTimer()` 创建可复用的单次定时器。使用事件循环的单调时钟设置绝对截止时间，之后可取消或重新设定。
 - 使用 `ByteReader` 和 `ByteWriter` 读写二进制数据，包括 QUIC 变长整数；使用 `BufferPool` 复用缓冲区。
 
@@ -30,7 +30,7 @@ Socket 就绪事件合并后再交付；注册 ID 防止迟到事件误投给复
 
 | 功能 | 接口与行为 |
 | --- | --- |
-| 任务 | `PostTask`、`PostDelayedTask`；线程安全投递，通过 `ScopedTask` 取消，支持 `Detach` 后独立执行 |
+| 任务 | `PostTask` → `ScopedImmediateTask`；`PostDelayedTask` → `ScopedDelayedTask`；线程安全投递，支持作用域取消和 `Detach` 后独立执行 |
 | 定时器 | `CreateTimer`、绝对截止时间、取消与重新设定；支持回调及可选的 `async_wait` |
 | Socket 事件 | 可读、可写、错误通知；注册、移除、重新激活及延后交付的人工通知 |
 | 协议推进 | `RegisterExecution` 在原生等待前后执行 hook，并提供下一次等待的截止时间提示 |

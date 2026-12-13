@@ -12,6 +12,7 @@
 
 #include "base/clock.h"
 #include "base/flat_hash_map.h"
+#include "base/immediate_task.h"
 #include "base/status.h"
 #include "base/statusor.h"
 #include "base/task.h"
@@ -42,6 +43,9 @@ inline constexpr SocketEventMask kSocketEventError = 0x04;
 
 class EventLoop;
 class Executor;
+namespace coro {
+class Yield;
+}
 
 // Borrowed by RegisterSocket. Notifications run on the loop's owner thread;
 // they report readiness and never consume socket data on behalf of the caller.
@@ -82,51 +86,72 @@ class EventLoop {
   // owned callbacks and native resources. Idempotent once closed; an unbound
   // object may also be closed without binding. Destruction itself runs no work.
   Status Close();
-
   // Thread-safe observation, not protection against concurrent
   // Close/destruction.
   bool IsBound() const noexcept {
     return state_.load(std::memory_order_acquire) == State::kBound;
   }
-
   // Thread-safe, asynchronous, one-shot submission. An empty callback or a
   // stopped loop returns an invalid handle. The handle cancels on destruction:
   // retain it on the owner or call Detach() for fire-and-forget work. Producer
   // threads must detach or transfer their handles to the owner for
   // cancellation.
-  [[nodiscard]] ScopedTask PostTask(std::nullptr_t) {
-    return RejectEmptyTask();
+  [[nodiscard]] ScopedImmediateTask PostTask(std::nullptr_t) {
+    ReportEmptyTask();
+    return {};
   }
 
-  [[nodiscard]] ScopedTask PostDelayedTask(std::nullptr_t, TimeDelta) {
-    return RejectEmptyTask();
+  [[nodiscard]] ScopedDelayedTask PostDelayedTask(std::nullptr_t, TimeDelta) {
+    ReportEmptyTask();
+    return {};
   }
-  // Nonpositive delays use the ordinary task queue. Positive delays use the
-  // loop clock and the shared timer heap; they do not guarantee exact delivery
-  // at the requested time. Ordinary tasks and due timers have separate phases.
-  // Preserve concrete callable storage so its capture and task node can share
-  // one allocation. No intermediate callable wrapper is constructed.
+
+  // Immediate work is owned by ImmediateTaskQueue. The returned handle supports
+  // cancellation, Detach(), IsValid() and cross-thread IsPending() snapshots.
   template <class Callback>
     requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
              std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
-  [[nodiscard]] ScopedTask PostTask(Callback&& callback) {
-    return PostDelayedTask(std::forward<Callback>(callback),
-                           base::TimeDelta::Zero());
-  }
-
-  template <class Callback>
-    requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
-             std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
-  [[nodiscard]] ScopedTask PostDelayedTask(Callback&& callback,
-                                           base::TimeDelta delay) {
+  [[nodiscard]] ScopedImmediateTask PostTask(Callback&& callback) {
     if (internal::IsEmptyCallback(callback)) {
-      return RejectEmptyTask();
+      ReportEmptyTask();
+      return {};
     }
     if (!IsBound()) {
       internal::DiscardCallback(std::forward<Callback>(callback));
       return {};
     }
-    return FinishPost(scheduler_.Post(std::forward<Callback>(callback), delay));
+    auto task = scheduler_.PostImmediate(std::forward<Callback>(callback));
+    if (task.IsValid() && !IsOnLoopThread()) {
+      WakeUp();
+    }
+    return task;
+  }
+
+  // DelayedTask nodes use the loop clock and shared timer heap for positive
+  // delays. Nonpositive delays remain in the ordinary dispatch phase. Delivery
+  // is asynchronous and not guaranteed at the exact requested time. Concrete
+  // callable storage lets the capture and delayed node share one allocation.
+  template <class Callback>
+    requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
+             std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
+  [[nodiscard]] ScopedDelayedTask PostDelayedTask(Callback&& callback,
+                                                  base::TimeDelta delay) {
+    if (internal::IsEmptyCallback(callback)) {
+      ReportEmptyTask();
+      return {};
+    }
+
+    if (!IsBound()) {
+      internal::DiscardCallback(std::forward<Callback>(callback));
+      return {};
+    }
+
+    auto task = scheduler_.PostDelay(std::forward<Callback>(callback), delay);
+    // The owner observes its submissions before its next blocking wait.
+    if (task && !IsOnLoopThread()) {
+      WakeUp();
+    }
+    return ScopedDelayedTask(std::move(task));
   }
 
   // Owner only. Creates an initially unset, reusable one-shot timer. Its node
@@ -232,6 +257,11 @@ class EventLoop {
   void StopAcceptingTasks();
 
  protected:
+#if defined(__linux__) || defined(__APPLE__)
+  // Conservative by default for custom backends. epoll/kqueue opt out until
+  // native I/O is registered or the native handle escapes to an adapter.
+  mutable std::atomic<bool> native_io_used_{true};
+#endif
   // Called by Bind after scheduler ownership is established, before admission.
   // A task-only custom backend may use these default no-op implementations.
   virtual Status Initialize();
@@ -273,8 +303,8 @@ class EventLoop {
   base::Status DispatchSocketEvents();
 
  private:
-  ScopedTask FinishPost(std::shared_ptr<internal::ScheduledTask> task);
   friend class Executor;
+
   // Executor can discard its ordinary submissions while the same EventLoop
   // continues to service coroutine cancellation/I/O completion callbacks.
   // Executor's caller guarantees valid admission; debug diagnoses misuse.
@@ -285,17 +315,21 @@ class EventLoop {
       throw std::logic_error("Executor EventLoop is not bound");
     }
 #endif
-    const bool owner = scheduler_.IsOwner();
-    scheduler_.PostDetached(std::forward<Callback>(callback), run_allowed,
-                            owner);
-    if (!owner) {
+    bool wake = false;
+    const bool posted = scheduler_.PostImmediate<false>(
+        std::forward<Callback>(callback), run_allowed, &wake);
+#ifndef NDEBUG
+    if (!posted) {
+      throw std::logic_error("Executor EventLoop rejected dispatch");
+    }
+#endif
+    if (posted && wake) {
       WakeUp();
     }
   }
-  ScopedTask RejectEmptyTask();
+  void ReportEmptyTask();
   Status ValidateTimer(bool empty);
   Status ValidateExecution(bool empty);
-
   struct ExecutionRegistration {
     uint64_t id;
     TimeDelta (*invoke)(ExecutionRegistration*);
@@ -351,7 +385,7 @@ class EventLoop {
   std::atomic<State> state_{State::kUnbound};
   const Clock& clock_;
   internal::TaskScheduler scheduler_;
-  std::vector<internal::ReadyTask> ready_;
+  std::vector<internal::ReadyScheduledTask> ready_;
   uint64_t next_execution_id_ = 1;
   uint64_t next_socket_id_ = 1;
   bool running_ = false;

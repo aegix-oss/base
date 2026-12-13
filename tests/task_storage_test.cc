@@ -4,11 +4,22 @@
 #include <cstdint>
 #include <functional>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
+#include "base/immediate_task.h"
+#include "base/task_scheduler.h"
 #include "base/tests/test_support.h"
 
 namespace {
+static_assert(
+    std::is_same_v<decltype(std::declval<base::EventLoop&>().PostTask([] {})),
+                   base::ScopedImmediateTask>);
+static_assert(std::is_same_v<
+              decltype(std::declval<base::EventLoop&>()
+                           .PostDelayedTask([] {}, base::TimeDelta::Zero())),
+              base::ScopedDelayedTask>);
 struct Counts {
   int copies = 0, moves = 0, calls = 0, live = 0;
 };
@@ -139,7 +150,7 @@ void CaptureLifetime() {
 
   auto resource = std::make_shared<int>(42);
   std::weak_ptr<int> weak = resource;
-  base::ScopedTask self;
+  base::ScopedImmediateTask self;
   self = loop->PostTask([resource, &self, &weak] {
     self.Cancel();
     REQUIRE(!weak.expired());
@@ -162,7 +173,7 @@ void CaptureLifetime() {
   // Cancel can release the object that owns the very handle being cancelled.
   auto cancel_loop = NewLoop();
   struct Owner {
-    base::ScopedTask task;
+    base::ScopedDelayedTask task;
   };
   for (bool assign : {false, true}) {
     auto owner = std::make_shared<Owner>();
@@ -208,6 +219,94 @@ void ProducerLifetime() {
   REQUIRE(weak.expired() && !rejected.unique);
 }
 
+void ImmediateHandleLifetime() {
+  auto loop = NewLoop();
+  int calls = 0;
+  base::ScopedImmediateTask old;
+  std::thread producer([&] {
+    old = loop->PostTask([&] {
+      REQUIRE(!old.IsPending());
+      ++calls;
+    });
+    REQUIRE(old.IsValid() && old.IsPending());
+  });
+  producer.join();
+  REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
+  std::thread observer([&] { REQUIRE(old.IsValid() && !old.IsPending()); });
+  observer.join();
+
+  // Cycle both producer snapshots so the first task's slot is reused. Its
+  // shared query state must not make the old handle observe or cancel new work.
+  for (int turn = 0; turn != 4; ++turn) {
+    base::ScopedImmediateTask next;
+    std::thread submit([&] {
+      next = loop->PostTask([&] { ++calls; });
+      REQUIRE(next.IsPending() && !old.IsPending());
+    });
+    submit.join();
+    if (turn == 1) {
+      old.Cancel();
+    }
+    REQUIRE(old.IsValid() && next.IsPending());
+    REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
+  }
+  REQUIRE(calls == 5);
+
+  // Clearing a pending callback may destroy the object owning its handle.
+  struct Owner {
+    base::ScopedImmediateTask task;
+  };
+  for (bool assign : {false, true}) {
+    auto owner = std::make_shared<Owner>();
+    std::weak_ptr<Owner> weak = owner;
+    owner->task = loop->PostTask([owner] { REQUIRE(false); });
+    auto* raw = owner.get();
+    owner.reset();
+    if (assign) {
+      raw->task = {};
+    } else {
+      raw->task.Cancel();
+    }
+    REQUIRE(weak.expired());
+  }
+
+  auto survivor = loop->PostTask([] { REQUIRE(false); });
+  loop.reset();
+  std::thread cleanup([task = std::move(survivor)]() mutable {
+    REQUIRE(task.IsValid() && !task.IsPending());
+    task.Cancel();
+    task.Detach();
+    REQUIRE(!task.IsValid());
+  });
+  cleanup.join();
+
+  // Cancel destroys an inline capture in a pending queue. A reentrant Stop
+  // must retain that slot until the active capture destructor has returned.
+  struct StopOnDestroy {
+    base::EventLoop* loop;
+    bool* destroyed;
+    int value = 42;
+    StopOnDestroy(base::EventLoop& l, bool& d) : loop(&l), destroyed(&d) {}
+    StopOnDestroy(StopOnDestroy&& other) noexcept
+        : loop(std::exchange(other.loop, nullptr)),
+          destroyed(other.destroyed),
+          value(other.value) {}
+    ~StopOnDestroy() {
+      if (loop) {
+        loop->StopAcceptingTasks();
+        REQUIRE(value == 42);
+        *destroyed = true;
+      }
+    }
+    void operator()() && { REQUIRE(false); }
+  };
+  auto stop_loop = NewLoop();
+  bool destroyed = false;
+  auto cancelled = stop_loop->PostTask(StopOnDestroy(*stop_loop, destroyed));
+  cancelled.Cancel();
+  REQUIRE(destroyed && cancelled.IsValid() && !cancelled.IsPending());
+}
+
 void DelayedAllocationLifetime() {
   struct alignas(64) AlignedCallback {
     int* calls;
@@ -237,12 +336,11 @@ void DelayedAllocationLifetime() {
 
   // A weak control block can outlive both its task and the scheduler. Returning
   // its allocation on a different thread must not use a destroyed cache.
-  auto scheduler =
-      std::make_unique<TestTaskScheduler>(*base::Clock::Get());
+  auto scheduler = std::make_unique<TestTaskScheduler>(*base::Clock::Get());
   auto resource = std::make_shared<int>(42);
   std::weak_ptr<int> capture = resource;
-  auto task = scheduler->Post([resource] { REQUIRE(false); },
-                              base::TimeDelta::FromHours(1));
+  auto task = scheduler->PostDelay([resource] { REQUIRE(false); },
+                                   base::TimeDelta::FromHours(1));
   std::weak_ptr<base::internal::ScheduledTask> weak = task;
   resource.reset();
   scheduler.reset();
@@ -348,7 +446,276 @@ void AllocationSizeBoundaries() {
 
 }  // namespace
 
+void MixedOwnershipOrder() {
+  base::Clock clock;
+  base::internal::TaskScheduler scheduler(clock);
+  scheduler.Bind();
+  std::vector<int> actual;
+  std::vector<int> expected;
+  std::vector<std::shared_ptr<base::internal::ScheduledTask>> handles;
+  for (int i = 0; i < 128; ++i) {
+    auto callback = [&, i] { actual.push_back(i); };
+    switch (i % 4) {
+      case 0:
+        handles.push_back(
+            scheduler.PostDelay(callback, base::TimeDelta::Zero()));
+        break;
+      case 1:
+        scheduler.PostImmediate(callback).Detach();
+        break;
+      case 2:
+        std::thread([&] {
+          handles.push_back(
+              scheduler.PostDelay(callback, base::TimeDelta::Zero()));
+        }).join();
+        break;
+      case 3:
+        std::thread([&] { scheduler.PostImmediate(callback).Detach(); }).join();
+        break;
+    }
+    if (i != 10) {
+      expected.push_back(i);
+    }
+  }
+  scheduler.Cancel(*handles[5]);
+  scheduler
+      .PostImmediate([&] {
+        scheduler.PostImmediate([&] { actual.push_back(128); }).Detach();
+      })
+      .Detach();
+  scheduler.BeginTurn();
+  scheduler.RunTasks();
+  REQUIRE(actual == expected);
+  scheduler.BeginTurn();
+  scheduler.RunTasks();
+  expected.push_back(128);
+  REQUIRE(actual == expected);
+  bool destroyed = false;
+  auto capture = std::shared_ptr<int>(new int, [&](int* p) {
+    destroyed = true;
+    delete p;
+  });
+  scheduler
+      .PostImmediate([&, capture = std::move(capture)] {
+        scheduler.Stop();
+        REQUIRE(!destroyed);
+      })
+      .Detach();
+  scheduler.PostImmediate([] { REQUIRE(false); }).Detach();
+  auto cancelled =
+      scheduler.PostDelay([] { REQUIRE(false); }, base::TimeDelta::Zero());
+  scheduler.BeginTurn();
+  scheduler.RunTasks();
+  REQUIRE(destroyed && !cancelled->pending.load());
+  scheduler.Close();
+}
+
+void ImmediateSlotLifetime() {
+  base::Clock clock;
+  base::ScopedImmediateTask survivor;
+  base::ScopedImmediateTask after_close;
+  int calls = 0;
+  {
+    base::internal::TaskScheduler scheduler(clock);
+    scheduler.Bind();
+    auto old = scheduler.PostImmediate([&] { ++calls; });
+    scheduler.BeginTurn();
+    scheduler.RunTasks();
+    REQUIRE(calls == 1);
+    auto cancelled = scheduler.PostImmediate([] { REQUIRE(false); });
+    auto moved = std::move(cancelled);
+    scheduler.BeginTurn();
+    moved.Cancel();
+    scheduler.RunTasks();
+    // Both snapshots have now cycled; the first slot may be reused.
+    survivor = scheduler.PostImmediate([&] { ++calls; });
+    old.Cancel();
+    scheduler.BeginTurn();
+    scheduler.RunTasks();
+    REQUIRE(calls == 2);
+    survivor = scheduler.PostImmediate([] { REQUIRE(false); });
+    after_close = scheduler.PostImmediate([] { REQUIRE(false); });
+    scheduler.Stop();
+    survivor.Cancel();
+    scheduler.Close();
+  }
+  // The deque and scheduler no longer exist. Handle destruction is still inert.
+  after_close.Cancel();
+}
+
+void ImmediateQueueGrowthAndCapture() {
+  base::Clock clock;
+  base::internal::TaskScheduler scheduler(clock);
+  scheduler.Bind();
+  size_t calls = 0;
+  for (int turn = 0; turn != 4; ++turn) {
+    auto first = scheduler.PostImmediate([] { REQUIRE(false); });
+    for (size_t i = 0; i != 8192; ++i) {
+      scheduler.PostImmediate([&] { ++calls; }).Detach();
+    }
+    first.Cancel();  // The first deque slot survives map/block growth.
+    scheduler.BeginTurn();
+    scheduler.RunTasks();
+    REQUIRE(calls == size_t(turn + 1) * 8192);
+  }
+  int large_calls = 0;
+  auto resource = std::make_shared<int>(42);
+  scheduler.PostImmediate(LargeCallback(resource, &large_calls)).Detach();
+  REQUIRE(resource.use_count() == 2);
+  scheduler.BeginTurn();
+  scheduler.RunTasks();
+  REQUIRE(large_calls == 1 && resource.use_count() == 1);
+  auto cancelled =
+      scheduler.PostImmediate(LargeCallback(resource, &large_calls));
+  cancelled.Cancel();
+  REQUIRE(resource.use_count() == 1);
+  scheduler.BeginTurn();
+  scheduler.RunTasks();
+  REQUIRE(large_calls == 1);
+  scheduler.Close();
+}
+
+void CloseReentrantStop() {
+  base::Clock clock;
+  base::internal::TaskScheduler scheduler(clock);
+  scheduler.Bind();
+  int destroyed = 0;
+  for (int i = 0; i != 32; ++i) {
+    auto capture = std::shared_ptr<int>(new int, [&](int* p) {
+      delete p;
+      ++destroyed;
+      scheduler.Stop();
+    });
+    scheduler.PostImmediate([capture = std::move(capture)] { REQUIRE(false); })
+        .Detach();
+  }
+  scheduler.Close();
+  REQUIRE(destroyed == 32);
+}
+
+void DetachedSubmissionKeepsScopedQueriesCorrect() {
+  base::Clock clock;
+  base::internal::TaskScheduler scheduler(clock);
+  scheduler.Bind();
+  int calls = 0;
+  base::ScopedImmediateTask old;
+  for (int turn = 0; turn != 2; ++turn) {
+    old = scheduler.PostImmediate([] {});
+    REQUIRE(old.IsPending());
+    scheduler.BeginTurn();
+    scheduler.RunTasks();
+    REQUIRE(!old.IsPending());
+  }
+  for (bool producer : {false, true}) {
+    auto resource = std::make_shared<int>(1);
+    std::weak_ptr<int> weak = resource;
+    auto post = [&] {
+      bool wake = false;
+      REQUIRE(scheduler.PostImmediate<false>([resource, &calls] { ++calls; },
+                                             nullptr, &wake));
+      REQUIRE(wake == producer);
+    };
+    if (producer) {
+      std::thread(post).join();
+    } else {
+      post();
+    }
+    resource.reset();
+    REQUIRE(!weak.expired());
+    old.Cancel();
+    scheduler.BeginTurn();
+    scheduler.RunTasks();
+    REQUIRE(weak.expired());
+  }
+  REQUIRE(calls == 2);
+  auto scoped = scheduler.PostImmediate([&] { ++calls; });
+  REQUIRE(scoped.IsPending());
+  scoped.Cancel();
+  REQUIRE(!scoped.IsPending());
+  scheduler.BeginTurn();
+  scheduler.RunTasks();
+  REQUIRE(calls == 2);
+  scheduler.Stop();
+  REQUIRE(!scheduler.PostImmediate<false>([] { REQUIRE(false); }));
+  scheduler.Close();
+}
+
+// A trivial capture can still define a user placement allocator that throws
+// or reenters. Construct it before publication through the generic path;
+// failure must propagate and leave reusable queue slots intact.
+struct TrivialAllocatedCallback {
+  static inline bool fail_allocation = false;
+  int* calls;
+  explicit TrivialAllocatedCallback(int* value) : calls(value) {}
+  TrivialAllocatedCallback(const TrivialAllocatedCallback&) = default;
+  TrivialAllocatedCallback(TrivialAllocatedCallback&&) = default;
+  void operator()() { ++*calls; }
+  static void* operator new(size_t bytes) {
+    if (fail_allocation) {
+      throw std::bad_alloc();
+    }
+    return ::operator new(bytes);
+  }
+  static void* operator new(size_t, void* storage) {
+    if (fail_allocation) {
+      throw std::bad_alloc();
+    }
+    return storage;
+  }
+  static void operator delete(void* value) noexcept {
+    ::operator delete(value);
+  }
+  static void operator delete(void*, void*) noexcept {}
+};
+static_assert(std::is_trivially_copy_constructible_v<TrivialAllocatedCallback>);
+static_assert(std::is_trivially_copyable_v<TrivialAllocatedCallback>);
+static_assert(std::is_nothrow_move_constructible_v<TrivialAllocatedCallback>);
+void TrivialCopyAllocationFailure() {
+  base::Clock clock;
+  base::internal::TaskScheduler scheduler(clock);
+  scheduler.Bind();
+  int calls = 0;
+  TrivialAllocatedCallback callback(&calls);
+  for (bool owner : {true, false}) {
+    auto submit = [&](auto&& function) {
+      if (owner) {
+        function();
+      } else {
+        std::thread(std::forward<decltype(function)>(function)).join();
+      }
+    };
+    for (int turn = 0; turn != 2; ++turn) {
+      submit([&] { (void)scheduler.PostImmediate<false>([] {}); });
+      scheduler.BeginTurn();
+      scheduler.RunTasks();
+    }
+    bool failed = false;
+    TrivialAllocatedCallback::fail_allocation = true;
+    submit([&] {
+      try {
+        (void)scheduler.PostImmediate<false>(callback);
+      } catch (const std::bad_alloc&) {
+        failed = true;
+      }
+    });
+    TrivialAllocatedCallback::fail_allocation = false;
+    REQUIRE(failed);
+    submit([&] { (void)scheduler.PostImmediate<false>(callback); });
+    scheduler.BeginTurn();
+    scheduler.RunTasks();
+  }
+  REQUIRE(calls == 2);
+  scheduler.Close();
+}
+
 int main() {
+  TrivialCopyAllocationFailure();
+  DetachedSubmissionKeepsScopedQueriesCorrect();
+  ImmediateHandleLifetime();
+  CloseReentrantStop();
+  ImmediateQueueGrowthAndCapture();
+  ImmediateSlotLifetime();
+  MixedOwnershipOrder();
   DirectCallbackStorage();
   CallbackForms();
   CaptureLifetime();

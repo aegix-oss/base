@@ -4,6 +4,7 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <semaphore>
 #include <string>
 #include <thread>
 #include <vector>
@@ -219,6 +220,30 @@ void StopThenShutdown(Totals& totals) {
 }
 #endif
 
+// Exercise coalesced producer wakes followed immediately by lifecycle wakes.
+// The producer waits for every burst, so this cannot pass by losing callbacks.
+void WakeAndStopBursts() {
+  for (int round = 0; round != 64; ++round) {
+    base::Executor executor;
+    executor.Start();
+    std::binary_semaphore complete(0);
+    size_t remaining = 0;
+    for (int burst = 0; burst != 32; ++burst) {
+      remaining = 64;
+      for (int i = 0; i != 64; ++i) {
+        executor.Post([&] { if (--remaining == 0) complete.release(); });
+      }
+      REQUIRE(complete.try_acquire_for(5s));
+    }
+    executor.Stop();
+    std::promise<void> joined;
+    auto done = joined.get_future();
+    std::thread joiner([&] { executor.Join(); joined.set_value(); });
+    Ready(done);
+    joiner.join();
+  }
+}
+
 void Round(size_t producers, size_t tasks, Totals& totals) {
   ParallelWork(producers, tasks, totals);
   CancelQueued(producers, std::max<size_t>(1, tasks / 4), totals);
@@ -235,6 +260,7 @@ int main(int argc, char** argv) {
   const size_t tasks = argc > 3 ? std::stoul(argv[3]) : 512;
   REQUIRE(seconds > 0 && seconds <= 3600);
   REQUIRE(producers > 0 && producers <= 32 && tasks > 0 && tasks <= 16384);
+  WakeAndStopBursts();
   Totals warmup;
   for (int i = 0; i < 3; ++i) {
     Round(producers, tasks, warmup);

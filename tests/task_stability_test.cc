@@ -49,7 +49,8 @@ void SnapshotBoundaries() {
 
   // Stop in the first callback cancels both snapshots and new pending work.
   auto stop_loop = NewLoop();
-  std::vector<base::ScopedTask> tasks;
+  std::vector<base::ScopedImmediateTask> tasks;
+  base::ScopedDelayedTask delayed_task;
   auto first = stop_loop->PostTask([&] {
     auto pending = stop_loop->PostTask([] { REQUIRE(false); });
     stop_loop->StopAcceptingTasks();
@@ -57,14 +58,15 @@ void SnapshotBoundaries() {
     for (auto& task : tasks) {
       REQUIRE(!task.IsPending());
     }
+    REQUIRE(!delayed_task.IsPending());
   });
   for (int i = 0; i < count; ++i) {
     tasks.push_back(stop_loop->PostTask([] { REQUIRE(false); }));
   }
   std::thread thread([&] {
     tasks.push_back(stop_loop->PostTask([] { REQUIRE(false); }));
-    tasks.push_back(stop_loop->PostDelayedTask(
-        [] { REQUIRE(false); }, base::TimeDelta::FromMicroseconds(1)));
+    delayed_task = stop_loop->PostDelayedTask(
+        [] { REQUIRE(false); }, base::TimeDelta::FromMicroseconds(1));
   });
   thread.join();
   REQUIRE_OK(stop_loop->RunOnce(base::TimeDelta::Zero()));
@@ -132,7 +134,7 @@ void StopAfterProgress() {
 void FullyDueSnapshot() {
   TestTaskScheduler scheduler(*base::Clock::Get());
   std::vector<std::shared_ptr<base::internal::ScheduledTask>> tasks;
-  std::vector<base::internal::ReadyTask> ready;
+  std::vector<base::internal::ReadyScheduledTask> ready;
   std::vector<int> actual, expected;
   const auto due = base::Clock::Get()->Now() + base::TimeDelta::FromSeconds(10);
   const auto later = due + base::TimeDelta::FromSeconds(1);
@@ -144,15 +146,15 @@ void FullyDueSnapshot() {
         scheduler.SetDeadline(tasks[6], later);
       }
     };
-    auto task = i % 2
-                    ? scheduler.MakeTimer(callback)
-                    : scheduler.Post(callback, base::TimeDelta::FromSeconds(1));
+    auto task =
+        i % 2 ? scheduler.MakeTimer(callback)
+              : scheduler.PostDelay(callback, base::TimeDelta::FromSeconds(1));
     scheduler.SetDeadline(task, due + base::TimeDelta::FromMicroseconds(i % 3));
     tasks.push_back(std::move(task));
   }
   const auto cutoff = scheduler.BeginTurn();
-  auto next = scheduler.Post([&] { actual.push_back(600); },
-                             base::TimeDelta::FromSeconds(1));
+  auto next = scheduler.PostDelay([&] { actual.push_back(600); },
+                                  base::TimeDelta::FromSeconds(1));
   scheduler.SetDeadline(next, due - base::TimeDelta::FromMicroseconds(1));
   scheduler.TakeReady(due + base::TimeDelta::FromMicroseconds(2), cutoff,
                       ready);
@@ -187,7 +189,7 @@ void OwnerAndProducerOrdering() {
   TestTaskScheduler scheduler(*base::Clock::Get());
   std::vector<int> actual, expected;
   std::vector<std::shared_ptr<base::internal::ScheduledTask>> tasks;
-  std::vector<base::internal::ReadyTask> ready;
+  std::vector<base::internal::ReadyScheduledTask> ready;
   const auto deadline =
       base::Clock::Get()->Now() + base::TimeDelta::FromSeconds(10);
   // Alternate completed producer and owner posts before taking one snapshot.
@@ -197,9 +199,10 @@ void OwnerAndProducerOrdering() {
     tasks.clear();
     const auto post_batch = [&](int batch) {
       for (int i = batch * 100; i < (batch + 1) * 100; ++i) {
-        auto task = scheduler.Post([&, i] { actual.push_back(i); },
-                                   delayed ? base::TimeDelta::FromSeconds(10)
-                                           : base::TimeDelta::Zero());
+        auto task =
+            scheduler.PostDelay([&, i] { actual.push_back(i); },
+                                delayed ? base::TimeDelta::FromSeconds(10)
+                                        : base::TimeDelta::Zero());
         tasks.push_back(std::move(task));
         if (i % 7 != 0) {
           expected.push_back(i);
@@ -224,7 +227,7 @@ void OwnerAndProducerOrdering() {
       scheduler.Cancel(*tasks[i]);
     }
     const auto cutoff = scheduler.sequence();
-    auto next_turn = scheduler.Post(
+    auto next_turn = scheduler.PostDelay(
         [&] { actual.push_back(600); },
         delayed ? base::TimeDelta::FromSeconds(10) : base::TimeDelta::Zero());
     if (delayed) {
@@ -248,28 +251,30 @@ void OwnerAndProducerOrdering() {
   // captures.
   auto resource = std::make_shared<int>(42);
   std::weak_ptr<int> weak = resource;
-  auto owner =
-      scheduler.Post([resource] { REQUIRE(false); }, base::TimeDelta::Zero());
+  auto owner = scheduler.PostDelay([resource] { REQUIRE(false); },
+                                   base::TimeDelta::Zero());
   std::thread producer([&] {
-    scheduler.Post([resource] { REQUIRE(false); }, base::TimeDelta::Zero());
+    scheduler.PostDelay([resource] { REQUIRE(false); },
+                        base::TimeDelta::Zero());
   });
   producer.join();
   resource.reset();
   scheduler.Stop();
   REQUIRE(!owner->pending.load() && weak.expired());
-  REQUIRE(!scheduler.Post([] {}, base::TimeDelta::Zero()));
+  REQUIRE(!scheduler.PostDelay([] {}, base::TimeDelta::Zero()));
 }
 
 void SubmissionDeadlineHandoff() {
   TestTaskScheduler scheduler(*base::Clock::Get());
-  std::vector<base::internal::ReadyTask> ready;
+  std::vector<base::internal::ReadyScheduledTask> ready;
   int ordinary = 0, delayed = 0;
   for (int iteration = 0; iteration < 64; ++iteration) {
     REQUIRE(scheduler.NextDeadline().IsInfinite());
     std::shared_ptr<base::internal::ScheduledTask> first, later;
     std::thread producer([&] {
-      scheduler.Post([&] { ++ordinary; }, base::TimeDelta::Zero());
-      first = scheduler.Post([&] { ++delayed; }, base::TimeDelta::FromHours(1));
+      scheduler.PostDelay([&] { ++ordinary; }, base::TimeDelta::Zero());
+      first = scheduler.PostDelay([&] { ++delayed; },
+                                  base::TimeDelta::FromHours(1));
     });
     producer.join();
     // Future producer deadlines also need an immediate handoff to the heap.
@@ -278,9 +283,9 @@ void SubmissionDeadlineHandoff() {
     REQUIRE(scheduler.NextDeadline() == first->deadline);
 
     std::thread next_producer([&] {
-      scheduler.Post([&] { ++ordinary; }, base::TimeDelta::Zero());
-      later = scheduler.Post([&] { REQUIRE(false); },
-                             base::TimeDelta::FromHours(2));
+      scheduler.PostDelay([&] { ++ordinary; }, base::TimeDelta::Zero());
+      later = scheduler.PostDelay([&] { REQUIRE(false); },
+                                  base::TimeDelta::FromHours(2));
     });
     next_producer.join();
     // A second publication must stay visible after consuming the first batch.
@@ -297,8 +302,8 @@ void SubmissionDeadlineHandoff() {
     REQUIRE(scheduler.NextDeadline().IsInfinite());
   }
   std::thread producer([&] {
-    scheduler.Post([] { REQUIRE(false); }, base::TimeDelta::Zero());
-    scheduler.Post([] { REQUIRE(false); }, base::TimeDelta::FromHours(1));
+    scheduler.PostDelay([] { REQUIRE(false); }, base::TimeDelta::Zero());
+    scheduler.PostDelay([] { REQUIRE(false); }, base::TimeDelta::FromHours(1));
   });
   producer.join();
   scheduler.Stop();
@@ -320,8 +325,8 @@ void ConcurrentSubmissionOrderWithTimer() {
     producers[source] = std::thread([&, source] {
       for (int i = 0; i < per_source; ++i) {
         const int id = source * per_source + i;
-        tasks[id] = scheduler.Post([&, id] { executed.push_back(id); },
-                                   base::TimeDelta::Zero());
+        tasks[id] = scheduler.PostDelay([&, id] { executed.push_back(id); },
+                                        base::TimeDelta::Zero());
       }
     });
   }
@@ -329,8 +334,8 @@ void ConcurrentSubmissionOrderWithTimer() {
   while (executed.size() < total) {
     if (owner_posts < per_source) {
       const int id = 2 * per_source + owner_posts++;
-      tasks[id] = scheduler.Post([&, id] { executed.push_back(id); },
-                                 base::TimeDelta::Zero());
+      tasks[id] = scheduler.PostDelay([&, id] { executed.push_back(id); },
+                                      base::TimeDelta::Zero());
     }
     scheduler.BeginTurn();
     if (!scheduler.RunTasks()) {
@@ -367,8 +372,8 @@ void EqualDeadlines() {
     if (i % 2 == 0) {
       // Keep the initial deadline distinct: an unchanged SetDeadline preserves
       // its old sequence, unlike the rescheduling order exercised here.
-      task = scheduler.Post([&, i] { actual.push_back(i); },
-                            base::TimeDelta::FromHours(1));
+      task = scheduler.PostDelay([&, i] { actual.push_back(i); },
+                                 base::TimeDelta::FromHours(1));
     } else {
       task = scheduler.MakeTimer([&, i] { actual.push_back(i); });
       scheduler.SetDeadline(task,
@@ -389,7 +394,7 @@ void EqualDeadlines() {
     scheduler.Cancel(*tasks[i]);
     scheduler.Cancel(*tasks[i]);
   }
-  std::vector<base::internal::ReadyTask> ready;
+  std::vector<base::internal::ReadyScheduledTask> ready;
   scheduler.TakeReady(deadline - base::TimeDelta::FromMicroseconds(1),
                       scheduler.sequence(), ready);
   REQUIRE(ready.empty());
@@ -421,8 +426,8 @@ void EqualDeadlines() {
 
   // Cancellation after extraction must suppress both kinds in the ready batch.
   actual.clear();
-  auto victim = scheduler.Post([&] { actual.push_back(3); },
-                               base::TimeDelta::FromSeconds(10));
+  auto victim = scheduler.PostDelay([&] { actual.push_back(3); },
+                                    base::TimeDelta::FromSeconds(10));
   scheduler.SetDeadline(victim, deadline);
   scheduler.SetDeadline(first, deadline);
   scheduler.TakeReady(deadline, scheduler.sequence(), ready);
@@ -436,7 +441,7 @@ void CancellationStress() {
   auto loop = NewLoop();
   constexpr int count = 2000;
   std::array<int, count> task_calls{}, timer_calls{};
-  std::vector<base::ScopedTask> tasks;
+  std::vector<base::ScopedDelayedTask> tasks;
   std::vector<std::unique_ptr<base::Timer>> timers;
   auto resource = std::make_shared<int>(42);
   std::weak_ptr<int> weak = resource;
@@ -494,7 +499,7 @@ void CancellationStress() {
   }
   // An earlier callback cancels an already-ready delayed task and Timer.
   auto cancel_loop = NewLoop();
-  base::ScopedTask victim;
+  base::ScopedDelayedTask victim;
   auto victim_timer = cancel_loop->CreateTimer([] { REQUIRE(false); });
   REQUIRE(victim_timer.ok());
   cancel_loop
@@ -584,7 +589,7 @@ void TimingSamples() {
       REQUIRE(timer.ok());
       for (int i = 0; i < 200; ++i) {
         due = loop->clock().Now() + base::TimeDelta::FromMicroseconds(delay_us);
-        base::ScopedTask task;
+        base::ScopedDelayedTask task;
         if (use_timer) {
           REQUIRE_OK((*timer)->SetDeadline(due));
         } else {

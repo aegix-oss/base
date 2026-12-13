@@ -20,6 +20,9 @@
 namespace base {
 
 struct UdpSocket::Platform {
+#if defined(__ANDROID__)
+  bool plain_receive = false;
+#endif
   sockaddr_storage peer{};
   iovec receive_iov{};
   msghdr receive_message{};
@@ -350,6 +353,14 @@ Status UdpSocket::PlatformOpen() {
     return UnimplementedError(
         "segmented UDP send is not available on this path");
   }
+#if defined(__ANDROID__)
+  // Bionic's plain receive path avoids ancillary-message setup. The same
+  // experiment did not improve both modes on musl; keep that path unchanged.
+  platform_->plain_receive = !capabilities_.receive_destination &&
+      !capabilities_.receive_tos && !capabilities_.receive_hop_limit &&
+      !capabilities_.receive_timestamp && !capabilities_.receive_drop_counter &&
+      !capabilities_.receive_coalescing;
+#endif
   return {};
 }
 
@@ -391,6 +402,19 @@ UdpSocket::IoResult UdpSocket::TryReceive() {
   message.msg_controllen = n.receive_control.size();
   message.msg_flags = 0;
   ssize_t count;
+#if defined(__ANDROID__)
+  if (n.plain_receive) {
+    message.msg_controllen = 0;
+    do {
+      count = recvfrom(fd_, receive_buffer_.data(), options_.max_receive_packet_size,
+                       MSG_DONTWAIT | MSG_TRUNC,
+                       reinterpret_cast<sockaddr*>(&n.peer), &message.msg_namelen);
+    } while (count < 0 && errno == EINTR);
+    if (count > static_cast<ssize_t>(options_.max_receive_packet_size)) {
+      message.msg_flags = MSG_TRUNC;
+    }
+  } else
+#endif
   do {
     count = recvmsg(fd_, &message,
                     MSG_DONTWAIT
@@ -411,6 +435,31 @@ UdpSocket::IoResult UdpSocket::TryReceive() {
 UdpSocket::IoResult UdpSocket::TrySend(const Datagram& packet,
                                        size_t segment_size,
                                        bool /*allow_pending*/) {
+  if (packet.buffers.size() > 1 || segment_size || packet.source_address ||
+      packet.interface_index || packet.tos || packet.hop_limit) {
+    return TrySendMessage(packet, segment_size);
+  }
+  const auto buffer =
+      packet.buffers.empty() ? ConstBuffer{} : packet.buffers[0];
+  const auto peer = packet.peer.ToNative();
+  ssize_t bytes;
+  do {
+    bytes = sendto(fd_, buffer.data(), buffer.size(), MSG_DONTWAIT,
+                   reinterpret_cast<const sockaddr*>(&peer),
+                   static_cast<socklen_t>(packet.peer.native_size()));
+  } while (bytes < 0 && errno == EINTR);
+  if (bytes >= 0) {
+    return {IoResult::kComplete, 0, static_cast<size_t>(bytes)};
+  }
+  const int error = errno;
+  return {error == EAGAIN || error == EWOULDBLOCK || error == ENOBUFS
+              ? IoResult::kBlocked
+              : IoResult::kComplete,
+          error};
+}
+
+UdpSocket::IoResult UdpSocket::TrySendMessage(const Datagram& packet,
+                                              size_t segment_size) {
   std::array<iovec, 64> buffers;
   size_t count = 0;
   for (auto buffer : packet.buffers) {

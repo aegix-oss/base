@@ -17,6 +17,7 @@
 
 #include "base/check.h"
 #include "base/event_loop.h"
+#include "base/immediate_task.h"
 
 namespace base {
 namespace coro {
@@ -33,11 +34,11 @@ class Yield {
     BASE_DCHECK(loop_.IsOnLoopThread());
     // Use the EventLoop turn boundary, not corral's immediately drained queue.
     task_ = loop_.PostTask([continuation] { continuation.resume(); });
-    if (!task_.IsValid()) {
+    if (!task_) {
       throw std::logic_error("EventLoop rejected yield");
     }
   }
-  void await_resume() const noexcept {}
+  void await_resume() noexcept { task_.Complete(); }
   std::true_type await_cancel(corral::Handle) noexcept {
     task_.Cancel();
     return {};
@@ -45,7 +46,7 @@ class Yield {
 
  private:
   EventLoop& loop_;
-  ScopedTask task_;
+  ScopedImmediateTask task_;
 };
 }  // namespace coro
 }  // namespace base

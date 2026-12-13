@@ -4,6 +4,7 @@
 #include <array>
 #include <memory>
 
+#include "base/immediate_task.h"
 #include "base/network/socket.h"
 #include "base/network/socket_queue.h"
 #include "base/network/socket_subscription.h"
@@ -295,7 +296,7 @@ class TcpSocket final : public Socket {
   bool stopping_receive_ = false;
   bool read_eof_ = false;
   bool pumping_ = false;  // Owner-thread guard beside hot receive flags.
-  ScopedTask
+  ScopedImmediateTask
       pump_task_;  // At most one queued progress task for this transport.
 };
 

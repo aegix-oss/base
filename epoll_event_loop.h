@@ -53,6 +53,8 @@ class EpollEventLoop final : public EventLoop {
   // Compute remaining time again after EINTR. Kernel events are dispatched in
   // bounded batches; socket listener invocation remains in the base class.
   base::Status Wait(Timestamp deadline) override;
+  // Keep task-only polling out of the native wait stack frame.
+  base::Status WaitAndDispatchEvents(Timestamp deadline);
   base::Status UpdateRegistration(int operation,
                                   int fd,
                                   uint32_t events,
@@ -88,7 +90,6 @@ class EpollEventLoop final : public EventLoop {
   // Sticky after native registration or handle exposure. Without either, only
   // our wake/timer descriptors exist and a zero-time poll has no user I/O to
   // deliver. Handle exposure disables this shortcut for unmanaged adapters.
-  mutable std::atomic<bool> native_io_used_{false};
 
  private:
   struct SocketWatch {

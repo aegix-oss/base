@@ -1,3 +1,4 @@
+#include <array>
 #include "base/check.h"
 #include "base/coroutine/this_coro.h"
 #include "base/executor.h"
@@ -205,7 +206,7 @@ void Cancellation() {
 // It uses EventLoop directly, as an external corral awaiter would.
 struct AsyncCancel {
   base::EventLoop& loop;
-  base::ScopedTask task;
+  base::ScopedDelayedTask task;
   bool await_ready() const noexcept { return false; }
   void await_suspend(coro::Handle handle) {
     task = loop.PostDelayedTask([handle] { handle.resume(); },
@@ -386,7 +387,75 @@ void CurrentWithoutArguments() {
   LogicError([] { base::this_coro::executor.await_resume(); });
 }
 
+coro::Task<void> QueuedYield(base::Executor& executor,
+                             bool& destroyed,
+                             bool& continued) {
+  OnExit guard{executor, destroyed};
+  co_await executor.Yield();
+  continued = true;
+}
+
+void CancelQueuedYield() {
+  base::Executor executor;
+  executor.Run([&]() -> coro::Task<void> {
+    for (int i = 0; i != 64; ++i) {
+      bool destroyed = false, continued = false;
+      coro::Event interrupt;
+      executor.event_loop().PostTask([&] { interrupt.trigger(); }).Detach();
+      auto result = co_await coro::anyOf(
+          QueuedYield(executor, destroyed, continued), interrupt.get());
+      REQUIRE(!std::get<0>(result) && std::get<1>(result));
+      REQUIRE(destroyed && !continued);
+      // The cancelled callback is still in the frozen batch after its coroutine
+      // frame has been destroyed. Drain it and reuse queue slots repeatedly.
+      co_await executor.Yield();
+      REQUIRE(!continued);
+    }
+    executor.Stop();
+  });
+}
+
+corral::Task<void> FrameOwnedCapture(std::shared_ptr<int> capture) {
+  REQUIRE(*capture == 7);
+  co_return;
+}
+corral::Task<void> LargeOwnedFrame(std::array<char, 8192> payload,
+                                   std::shared_ptr<int> capture) {
+  REQUIRE(payload.front() == 1 && payload.back() == 2 && *capture == 7);
+  co_return;
+}
+void FrameAllocationLifetime() {
+  int destroyed = 0;
+  auto make_capture = [&] {
+    return std::shared_ptr<int>(new int(7), [&](int* p) {
+      ++destroyed;
+      delete p;
+    });
+  };
+  corral::Task<void> survivor;
+  std::thread([&] { survivor = FrameOwnedCapture(make_capture()); }).join();
+  REQUIRE(destroyed == 0);
+  survivor = {};
+  REQUIRE(destroyed == 1);
+  // Construct this TLS holder before the frame cache; its destructor must
+  // still safely release a frame after the thread's cache has been destroyed.
+  std::thread([&] {
+    thread_local corral::Task<void> late;
+    late = FrameOwnedCapture(make_capture());
+  }).join();
+  REQUIRE(destroyed == 2);
+  {
+    std::array<char, 8192> payload{};
+    payload.front() = 1;
+    payload.back() = 2;
+    auto large = LargeOwnedFrame(payload, make_capture());
+  }
+  REQUIRE(destroyed == 3);
+}
+
 int main() {
+  FrameAllocationLifetime();
+  CancelQueuedYield();
   CurrentWithoutArguments();
   Basics(true);
   Basics(false);

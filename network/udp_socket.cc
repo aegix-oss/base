@@ -9,6 +9,13 @@
 #include "base/executor.h"
 
 namespace base {
+namespace {
+
+// A batch produces one completion even when it sends multiple datagrams.
+constexpr size_t kMaxSendCompletionsPerPump = 64;
+constexpr size_t kMaxDatagramsPerDriveSend = 64;
+
+}  // namespace
 
 struct UdpSocket::SendOperation {
   // Intrusive link in the pending/completed queue. Owned by exactly one queue
@@ -418,9 +425,10 @@ void UdpSocket::Pump() {
   pumping_ = true;
   ++dispatch_depth_;
   try {
+    size_t send_budget = kMaxSendCompletionsPerPump;
     DriveSend();
-    DispatchSends();
-    DriveReceive();
+    DispatchSends(send_budget);
+    DriveReceive(send_budget);
   } catch (...) {
     // A user callback must not strand native I/O by unwinding the EventLoop
     // before close can drain it. Report the callback failure at WaitClosed.
@@ -429,8 +437,8 @@ void UdpSocket::Pump() {
   }
   --dispatch_depth_;
   pumping_ = false;
-  // A completion callback may itself submit another send. Preserve the
-  // dispatch boundary while ensuring its deferred completion is not stranded.
+  // Continue on another turn when the shared completion budget is exhausted
+  // or a receive remains ready. Never strand work submitted by a callback.
   if (completed_ || receive_ready_) {
     Notify();
   }
@@ -440,7 +448,7 @@ void UdpSocket::Pump() {
 }
 
 void UdpSocket::DriveSend() {
-  size_t budget = 64;
+  size_t budget = kMaxDatagramsPerDriveSend;
   while (sends_ && !SendPending() && !send_blocked_ && budget) {
     --budget;
     auto& operation = *sends_.front();
@@ -485,7 +493,7 @@ void UdpSocket::DriveSend() {
   }
 }
 
-void UdpSocket::DriveReceive() {
+void UdpSocket::DriveReceive(size_t& send_budget) {
   for (size_t i = 0; i < options_.receive_budget; ++i) {
     // A resumed coroutine may immediately register another already-ready read.
     // Consume it within the same bounded dispatch instead of posting a task for
@@ -501,9 +509,9 @@ void UdpSocket::DriveReceive() {
     DeliverReceive();
     // Receive callbacks have returned, so sends submitted by them can now
     // complete without an extra EventLoop task. Keep the receive budget and
-    // DispatchSends' boundary to bound reentrant send/receive chains.
+    // shared send budget to bound reentrant send/receive chains.
     if (completed_) {
-      DispatchSends();
+      DispatchSends(send_budget);
     }
     // Error readiness is not a license to spin on a permanently failing fd.
     if (failed) {
@@ -600,11 +608,10 @@ void UdpSocket::CompleteSend(SendOperation& operation,
   }
 }
 
-void UdpSocket::DispatchSends() {
-  const auto* boundary = completed_.back();
-  while (completed_) {
+void UdpSocket::DispatchSends(size_t& send_budget) {
+  while (completed_ && send_budget) {
+    --send_budget;
     auto done = completed_.Pop();
-    const bool last = done.get() == boundary;
     --pending_batches_;
     pending_bytes_ -= done->bytes;
     // Move only the active callback/result. Moving the variant and both result
@@ -646,9 +653,6 @@ void UdpSocket::DispatchSends() {
         done->result.packets.push_back(std::move(done->single_result));
       }
       dispatch(std::get<SendBatchCallback>(done->callback), done->result);
-    }
-    if (last) {
-      break;
     }
   }
 }
