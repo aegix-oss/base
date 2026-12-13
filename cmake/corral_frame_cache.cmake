@@ -1,7 +1,10 @@
 # Recycle only raw coroutine-frame storage. Apply after compiler compatibility
 # overlays, preserving both fixes and the pinned upstream source unchanged.
 set(base_corral_frame_source "${base_corral_include_dir}/corral/detail/Promise.h")
-set(base_corral_frame_header "${CMAKE_CURRENT_LIST_DIR}/../coroutine/frame_cache.h")
+# Match configure_file's normalized dependency path so Ninja does not receive
+# duplicate phony outputs for the same header through a path containing "..".
+get_filename_component(base_corral_frame_header
+  "${CMAKE_CURRENT_LIST_DIR}/../coroutine/frame_cache.h" ABSOLUTE)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${base_corral_frame_source}" "${base_corral_frame_header}")
 file(READ "${base_corral_frame_source}" base_corral_frame_text)

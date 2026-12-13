@@ -14,10 +14,9 @@
 #include "base/check.h"
 #include "base/clock.h"
 #include "base/immediate_task.h"
-#include "base/task.h"
+#include "base/delayed_task.h"
 
 namespace base {
-namespace internal {
 // Scheduling policy independent of epoll/IOCP/kqueue and protocol kernels.
 // PostImmediate and PostDelay may be called by producers; container draining,
 // heap operations and callback execution belong to the owner. Callers must
@@ -389,6 +388,5 @@ class TaskScheduler {
   // they cannot hide older eligible nodes beneath them in the heap.
   std::vector<std::shared_ptr<ScheduledTask>> deferred_;
 };
-}  // namespace internal
 }  // namespace base
 #endif  // BASE_TASK_SCHEDULER_H_

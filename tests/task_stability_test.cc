@@ -133,8 +133,8 @@ void StopAfterProgress() {
 
 void FullyDueSnapshot() {
   TestTaskScheduler scheduler(*base::Clock::Get());
-  std::vector<std::shared_ptr<base::internal::ScheduledTask>> tasks;
-  std::vector<base::internal::ReadyScheduledTask> ready;
+  std::vector<std::shared_ptr<base::ScheduledTask>> tasks;
+  std::vector<base::ReadyScheduledTask> ready;
   std::vector<int> actual, expected;
   const auto due = base::Clock::Get()->Now() + base::TimeDelta::FromSeconds(10);
   const auto later = due + base::TimeDelta::FromSeconds(1);
@@ -188,8 +188,8 @@ void FullyDueSnapshot() {
 void OwnerAndProducerOrdering() {
   TestTaskScheduler scheduler(*base::Clock::Get());
   std::vector<int> actual, expected;
-  std::vector<std::shared_ptr<base::internal::ScheduledTask>> tasks;
-  std::vector<base::internal::ReadyScheduledTask> ready;
+  std::vector<std::shared_ptr<base::ScheduledTask>> tasks;
+  std::vector<base::ReadyScheduledTask> ready;
   const auto deadline =
       base::Clock::Get()->Now() + base::TimeDelta::FromSeconds(10);
   // Alternate completed producer and owner posts before taking one snapshot.
@@ -266,11 +266,11 @@ void OwnerAndProducerOrdering() {
 
 void SubmissionDeadlineHandoff() {
   TestTaskScheduler scheduler(*base::Clock::Get());
-  std::vector<base::internal::ReadyScheduledTask> ready;
+  std::vector<base::ReadyScheduledTask> ready;
   int ordinary = 0, delayed = 0;
   for (int iteration = 0; iteration < 64; ++iteration) {
     REQUIRE(scheduler.NextDeadline().IsInfinite());
-    std::shared_ptr<base::internal::ScheduledTask> first, later;
+    std::shared_ptr<base::ScheduledTask> first, later;
     std::thread producer([&] {
       scheduler.PostDelay([&] { ++ordinary; }, base::TimeDelta::Zero());
       first = scheduler.PostDelay([&] { ++delayed; },
@@ -314,7 +314,7 @@ void ConcurrentSubmissionOrderWithTimer() {
   TestTaskScheduler scheduler(*base::Clock::Get());
   constexpr int per_source = 10000;
   constexpr int total = 3 * per_source;
-  std::vector<std::shared_ptr<base::internal::ScheduledTask>> tasks(total);
+  std::vector<std::shared_ptr<base::ScheduledTask>> tasks(total);
   std::vector<int> executed;
   executed.reserve(total);
   auto timer = scheduler.MakeTimer([] { REQUIRE(false); });
@@ -362,13 +362,13 @@ void ConcurrentSubmissionOrderWithTimer() {
 void EqualDeadlines() {
   TestTaskScheduler scheduler(*base::Clock::Get());
   std::vector<int> actual, expected;
-  std::vector<std::shared_ptr<base::internal::ScheduledTask>> tasks;
+  std::vector<std::shared_ptr<base::ScheduledTask>> tasks;
   const auto deadline =
       base::Clock::Get()->Now() + base::TimeDelta::FromSeconds(10);
   // Normalize through SetDeadline after publication, updating heap positions
   // and real scheduling IDs without sleeping or changing production Clock.
   for (int i = 0; i < 600; ++i) {
-    std::shared_ptr<base::internal::ScheduledTask> task;
+    std::shared_ptr<base::ScheduledTask> task;
     if (i % 2 == 0) {
       // Keep the initial deadline distinct: an unchanged SetDeadline preserves
       // its old sequence, unlike the rescheduling order exercised here.
@@ -394,7 +394,7 @@ void EqualDeadlines() {
     scheduler.Cancel(*tasks[i]);
     scheduler.Cancel(*tasks[i]);
   }
-  std::vector<base::internal::ReadyScheduledTask> ready;
+  std::vector<base::ReadyScheduledTask> ready;
   scheduler.TakeReady(deadline - base::TimeDelta::FromMicroseconds(1),
                       scheduler.sequence(), ready);
   REQUIRE(ready.empty());

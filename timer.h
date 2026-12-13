@@ -11,9 +11,7 @@
 #endif
 
 namespace base {
-namespace internal {
 struct ScheduledTask;
-}
 class EventLoop;
 
 // Owner-thread-only, reusable, one-shot timer. Not automatically periodic.
@@ -60,8 +58,8 @@ class Timer {
 
  private:
   friend class EventLoop;
-  explicit Timer(std::shared_ptr<internal::ScheduledTask> task);
-  std::shared_ptr<internal::ScheduledTask> task_;
+  explicit Timer(std::shared_ptr<ScheduledTask> task);
+  std::shared_ptr<ScheduledTask> task_;
 #if BASE_ENABLE_COROUTINES
   explicit Timer(std::shared_ptr<coro::detail::TimerContext> context);
   // Null for callback mode. A Timer's mode never changes after construction.

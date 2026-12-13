@@ -5,7 +5,7 @@ set(udp_socket_ref "${CMAKE_CURRENT_BINARY_DIR}/rquic-socket-reference")
 file(MAKE_DIRECTORY "${udp_socket_ref}/rquic/quiche")
 foreach(file IN ITEMS socket.h socket.cc clock.cc)
   file(READ "${udp_ref}/rquic/quiche/${file}" contents)
-  string(REPLACE "base::PostedTask" "base::ScopedTask" contents "${contents}")
+  string(REPLACE "base::PostedTask" "base::ScopedDelayedTask" contents "${contents}")
   string(REPLACE ".IgnoreError()" ".ok()" contents "${contents}")
   if(file STREQUAL "clock.cc")
     string(REPLACE "#include \"absl/time/time.h\""

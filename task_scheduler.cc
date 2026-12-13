@@ -7,7 +7,6 @@
 #include "base/check.h"
 
 namespace base {
-namespace internal {
 
 TaskScheduler::TaskScheduler(const Clock& clock) : clock_(clock) {}
 
@@ -598,5 +597,4 @@ std::shared_ptr<ScheduledTask> TaskScheduler::Remove(size_t index) {
   }
   return removed;
 }
-}  // namespace internal
 }  // namespace base

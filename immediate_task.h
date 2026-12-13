@@ -11,16 +11,22 @@
 
 #include "base/check.h"
 #include "base/once_callback.h"
-#include "base/task.h"
+#include "base/scheduled_task.h"
 
 namespace base {
-namespace internal {
 
 // Immediate task storage and cancellation for TaskScheduler. This module owns
 // queue slots and callback storage; scheduling order and thread admission
 // remain the scheduler's responsibility. Cancellation shares the
-// SchedulerLifetime metadata defined in task.h with the existing scheduled-task
-// handles.
+// SchedulerLifetime metadata in scheduled_task.h with delayed-task and timer
+// handles. Immediate callbacks use their own queue slots, not ScheduledTask
+// nodes or the deadline heap.
+//
+// Linux/Android branches below preserve measured CPU tradeoffs, not OS API
+// requirements. Lifetime caching, trivial emplacement and consumed-batch
+// cleanup are portable in principle, but are not uniformly faster on
+// Windows/macOS. See docs/021 and docs/022 for measurements and the portability
+// assessment.
 
 // Stable query state for scoped immediate handles. A slot creates this lazily
 // and reuses it across submissions; old handles retain their own sequence.
@@ -30,7 +36,8 @@ struct ImmediateTaskState {
   std::atomic<uint64_t> pending_sequence{0};
 #if defined(__linux__)
   // ARM Linux/Android measurements benefit from retaining this once per slot.
-  // Initialize before publishing the first handle; keep it immutable thereafter.
+  // Initialize before publishing the first handle; keep it immutable
+  // thereafter.
   std::shared_ptr<SchedulerLifetime> lifetime;
 #endif
 };
@@ -96,8 +103,10 @@ class ImmediateTaskQueue {
 #if defined(__ANDROID__)
   __attribute__((always_inline))
 #endif
-  void emplace_trivial(uint64_t sequence, const bool* run_allowed,
-                       Callback&& callback, bool track_pending) {
+  void emplace_trivial(uint64_t sequence,
+                       const bool* run_allowed,
+                       Callback&& callback,
+                       bool track_pending) {
     if (size_ == entries_.size()) {
       Grow(sequence, run_allowed,
            OnceCallback(std::forward<Callback>(callback)), track_pending);
@@ -159,10 +168,8 @@ class ImmediateTaskQueue {
   size_t size_ = 0;
 };
 
-}  // namespace internal
-
 // Owns the responsibility to cancel one callback in an
-// internal::ImmediateTaskQueue. It does not own the callback, queue, or
+// ImmediateTaskQueue. It does not own the callback, queue, or
 // coroutine itself. Destruction clears the pending callback unless Complete()
 // has disarmed the handle; moving transfers this responsibility.
 //
@@ -195,19 +202,21 @@ class ScopedImmediateTask {
 
   // The scheduler supplies a non-null slot and its matching lifetime metadata.
 #if defined(__linux__)
-  ScopedImmediateTask(internal::ImmediateTask* entry,
-                      const std::shared_ptr<internal::SchedulerLifetime>& lifetime)
+  ScopedImmediateTask(ImmediateTask* entry,
+                      const std::shared_ptr<SchedulerLifetime>& lifetime)
       : lifetime_(lifetime.get()),
         state_(entry->state),
         entry_(entry),
         sequence_(entry->sequence) {
-    if (!state_->lifetime) state_->lifetime = lifetime;
+    if (!state_->lifetime) {
+      state_->lifetime = lifetime;
+    }
     BASE_DCHECK(state_->lifetime.get() == lifetime_);
   }
 
 #else
-  ScopedImmediateTask(internal::ImmediateTask* entry,
-                      std::shared_ptr<internal::SchedulerLifetime> lifetime)
+  ScopedImmediateTask(ImmediateTask* entry,
+                      std::shared_ptr<SchedulerLifetime> lifetime)
       : lifetime_(std::move(lifetime)),
         state_(entry->state),
         entry_(entry),
@@ -224,9 +233,11 @@ class ScopedImmediateTask {
 #endif
         state_(std::move(other.state_)),
         entry_(std::exchange(other.entry_, nullptr)),
-        sequence_(std::exchange(other.sequence_, 0)) {}
+        sequence_(std::exchange(other.sequence_, 0)) {
+  }
 
-  // Transfers the new responsibility and cancels the previously guarded callback.
+  // Transfers the new responsibility and cancels the previously guarded
+  // callback.
   ScopedImmediateTask& operator=(ScopedImmediateTask&& other) noexcept {
     if (this != &other) {
       // Install the new handle before old captures can destroy its owner.
@@ -262,7 +273,8 @@ class ScopedImmediateTask {
         !lifetime_->cancellation_slots_valid.load(std::memory_order_acquire)) {
       return false;
     }
-    return state_->pending_sequence.load(std::memory_order_acquire) == sequence_;
+    return state_->pending_sequence.load(std::memory_order_acquire) ==
+           sequence_;
   }
 
   // Relinquishes cancellation without withdrawing queued work. Safe on a
@@ -302,12 +314,12 @@ class ScopedImmediateTask {
  private:
 #if defined(__linux__)
   // Borrowed from state_->lifetime, which outlives queue destruction.
-  internal::SchedulerLifetime* lifetime_ = nullptr;
+  SchedulerLifetime* lifetime_ = nullptr;
 #else
-  std::shared_ptr<internal::SchedulerLifetime> lifetime_;
+  std::shared_ptr<SchedulerLifetime> lifetime_;
 #endif
-  std::shared_ptr<internal::ImmediateTaskState> state_;
-  internal::ImmediateTask* entry_ = nullptr;
+  std::shared_ptr<ImmediateTaskState> state_;
+  ImmediateTask* entry_ = nullptr;
   uint64_t sequence_ = 0;
 };
 

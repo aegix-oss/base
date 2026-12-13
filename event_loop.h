@@ -11,13 +11,14 @@
 #include <vector>
 
 #include "base/clock.h"
+#include "base/delayed_task.h"
 #include "base/flat_hash_map.h"
 #include "base/immediate_task.h"
 #include "base/status.h"
 #include "base/statusor.h"
-#include "base/task.h"
 #include "base/task_scheduler.h"
 #include "base/timer.h"
+
 
 namespace base {
 #if defined(_WIN32)
@@ -112,12 +113,12 @@ class EventLoop {
     requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
              std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
   [[nodiscard]] ScopedImmediateTask PostTask(Callback&& callback) {
-    if (internal::IsEmptyCallback(callback)) {
+    if (IsEmptyCallback(callback)) {
       ReportEmptyTask();
       return {};
     }
     if (!IsBound()) {
-      internal::DiscardCallback(std::forward<Callback>(callback));
+      DiscardCallback(std::forward<Callback>(callback));
       return {};
     }
     auto task = scheduler_.PostImmediate(std::forward<Callback>(callback));
@@ -136,13 +137,13 @@ class EventLoop {
              std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
   [[nodiscard]] ScopedDelayedTask PostDelayedTask(Callback&& callback,
                                                   base::TimeDelta delay) {
-    if (internal::IsEmptyCallback(callback)) {
+    if (IsEmptyCallback(callback)) {
       ReportEmptyTask();
       return {};
     }
 
     if (!IsBound()) {
-      internal::DiscardCallback(std::forward<Callback>(callback));
+      DiscardCallback(std::forward<Callback>(callback));
       return {};
     }
 
@@ -171,9 +172,9 @@ class EventLoop {
              std::is_invocable_r_v<void, std::decay_t<Callback>&>)
   [[nodiscard]] base::StatusOr<std::unique_ptr<Timer>> CreateTimer(
       Callback&& callback) {
-    auto status = ValidateTimer(internal::IsEmptyCallback(callback));
+    auto status = ValidateTimer(IsEmptyCallback(callback));
     if (!status.ok()) {
-      internal::DiscardCallback(std::forward<Callback>(callback));
+      DiscardCallback(std::forward<Callback>(callback));
       return status;
     }
     return std::unique_ptr<Timer>(
@@ -193,9 +194,9 @@ class EventLoop {
              std::is_invocable_r_v<TimeDelta, std::decay_t<Callback>&>)
   [[nodiscard]] base::StatusOr<uint64_t> RegisterExecution(
       Callback&& callback) {
-    auto status = ValidateExecution(internal::IsEmptyCallback(callback));
+    auto status = ValidateExecution(IsEmptyCallback(callback));
     if (!status.ok()) {
-      internal::DiscardCallback(std::forward<Callback>(callback));
+      DiscardCallback(std::forward<Callback>(callback));
       return status;
     }
     const auto id = next_execution_id_++;
@@ -384,8 +385,8 @@ class EventLoop {
   enum class State { kUnbound, kBinding, kBound, kClosing, kClosed };
   std::atomic<State> state_{State::kUnbound};
   const Clock& clock_;
-  internal::TaskScheduler scheduler_;
-  std::vector<internal::ReadyScheduledTask> ready_;
+  TaskScheduler scheduler_;
+  std::vector<ReadyScheduledTask> ready_;
   uint64_t next_execution_id_ = 1;
   uint64_t next_socket_id_ = 1;
   bool running_ = false;

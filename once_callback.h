@@ -14,11 +14,32 @@
 namespace base {
 
 #if defined(__linux__)
-namespace internal {
 class ImmediateTaskQueue;
 class TaskScheduler;
-}  // namespace internal
 #endif
+
+// Recognize empty nullable callback wrappers without requiring every callable
+// object to define operator bool. Ordinary lambdas/functors are considered
+// valid.
+template <typename Callback>
+bool IsEmptyCallback(const Callback& callback) {
+  if constexpr (std::is_pointer_v<Callback>) {
+    return callback == nullptr;
+  }
+  return false;
+}
+
+template <typename Signature>
+bool IsEmptyCallback(const std::function<Signature>& callback) {
+  return !callback;
+}
+
+template <class Callback>
+void DiscardCallback(Callback&& callback) {
+  // Retain the former by-value API's capture consumption on rejection.
+  std::decay_t<Callback> discarded(std::forward<Callback>(callback));
+  (void)discarded;
+}
 
 // Owns a type-erased, move-only callback with a void() invocation interface.
 // Use for queued work or continuations whose stored target should be invoked
@@ -167,8 +188,8 @@ class OnceCallback {
 
  private:
 #if defined(__linux__)
-  friend class internal::ImmediateTaskQueue;
-  friend class internal::TaskScheduler;
+  friend class ImmediateTaskQueue;
+  friend class TaskScheduler;
 
   template <class F>
   static constexpr bool CanEmplaceTrivial =

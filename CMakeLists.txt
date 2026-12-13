@@ -43,7 +43,8 @@ add_library(base STATIC
   event_loop.cc
   executor.cc
   immediate_task.cc
-  task.cc
+  delayed_task.cc
+  scheduled_task.cc
   logging.cc
   status.cc
   network/dns_resolver.cc

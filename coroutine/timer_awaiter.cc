@@ -29,7 +29,7 @@ std::true_type TimerAwaiter::await_cancel(corral::Handle) noexcept {
 namespace detail {
 
 std::shared_ptr<TimerContext> TimerContext::Create(
-    internal::TaskScheduler& scheduler) {
+    TaskScheduler& scheduler) {
   auto context = std::make_shared<TimerContext>();
   const std::weak_ptr<TimerContext> weak = context;
   context->task_ = scheduler.MakeTimer([weak] {
@@ -57,7 +57,7 @@ TimerContext::~TimerContext() {
   }
 }
 
-internal::TaskScheduler* TimerContext::scheduler() const {
+TaskScheduler* TimerContext::scheduler() const {
   if (!task_) {
     return nullptr;
   }

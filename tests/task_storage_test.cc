@@ -341,7 +341,7 @@ void DelayedAllocationLifetime() {
   std::weak_ptr<int> capture = resource;
   auto task = scheduler->PostDelay([resource] { REQUIRE(false); },
                                    base::TimeDelta::FromHours(1));
-  std::weak_ptr<base::internal::ScheduledTask> weak = task;
+  std::weak_ptr<base::ScheduledTask> weak = task;
   resource.reset();
   scheduler.reset();
   REQUIRE(capture.expired() && !task->pending.load());
@@ -352,7 +352,7 @@ void DelayedAllocationLifetime() {
 }
 
 void ConcurrentAllocationReturns() {
-  auto* cache = new base::internal::TaskAllocationCache;
+  auto* cache = new base::TaskAllocationCache;
   const auto churn = [cache](unsigned char tag) {
     for (int i = 0; i < 2000; ++i) {
       auto* data = static_cast<unsigned char*>(cache->Allocate(640, 64));
@@ -406,7 +406,7 @@ void ConcurrentAllocationReturns() {
 }
 
 void AllocationSizeBoundaries() {
-  auto* cache = new base::internal::TaskAllocationCache;
+  auto* cache = new base::TaskAllocationCache;
   constexpr size_t alignment = alignof(std::max_align_t);
   constexpr std::array<size_t, 7> sizes{1, 65, 129, 257, 513, 1025, 2048};
   std::array<void*, sizes.size()> blocks{};
@@ -448,11 +448,11 @@ void AllocationSizeBoundaries() {
 
 void MixedOwnershipOrder() {
   base::Clock clock;
-  base::internal::TaskScheduler scheduler(clock);
+  base::TaskScheduler scheduler(clock);
   scheduler.Bind();
   std::vector<int> actual;
   std::vector<int> expected;
-  std::vector<std::shared_ptr<base::internal::ScheduledTask>> handles;
+  std::vector<std::shared_ptr<base::ScheduledTask>> handles;
   for (int i = 0; i < 128; ++i) {
     auto callback = [&, i] { actual.push_back(i); };
     switch (i % 4) {
@@ -516,7 +516,7 @@ void ImmediateSlotLifetime() {
   base::ScopedImmediateTask after_close;
   int calls = 0;
   {
-    base::internal::TaskScheduler scheduler(clock);
+    base::TaskScheduler scheduler(clock);
     scheduler.Bind();
     auto old = scheduler.PostImmediate([&] { ++calls; });
     scheduler.BeginTurn();
@@ -545,7 +545,7 @@ void ImmediateSlotLifetime() {
 
 void ImmediateQueueGrowthAndCapture() {
   base::Clock clock;
-  base::internal::TaskScheduler scheduler(clock);
+  base::TaskScheduler scheduler(clock);
   scheduler.Bind();
   size_t calls = 0;
   for (int turn = 0; turn != 4; ++turn) {
@@ -577,7 +577,7 @@ void ImmediateQueueGrowthAndCapture() {
 
 void CloseReentrantStop() {
   base::Clock clock;
-  base::internal::TaskScheduler scheduler(clock);
+  base::TaskScheduler scheduler(clock);
   scheduler.Bind();
   int destroyed = 0;
   for (int i = 0; i != 32; ++i) {
@@ -595,7 +595,7 @@ void CloseReentrantStop() {
 
 void DetachedSubmissionKeepsScopedQueriesCorrect() {
   base::Clock clock;
-  base::internal::TaskScheduler scheduler(clock);
+  base::TaskScheduler scheduler(clock);
   scheduler.Bind();
   int calls = 0;
   base::ScopedImmediateTask old;
@@ -672,7 +672,7 @@ static_assert(std::is_trivially_copyable_v<TrivialAllocatedCallback>);
 static_assert(std::is_nothrow_move_constructible_v<TrivialAllocatedCallback>);
 void TrivialCopyAllocationFailure() {
   base::Clock clock;
-  base::internal::TaskScheduler scheduler(clock);
+  base::TaskScheduler scheduler(clock);
   scheduler.Bind();
   int calls = 0;
   TrivialAllocatedCallback callback(&calls);

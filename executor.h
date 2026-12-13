@@ -239,7 +239,7 @@ class Executor final {
  private:
   template <class F>
   static void CheckCallback(const F& callback) {
-    if (internal::IsEmptyCallback(callback)) {
+    if (IsEmptyCallback(callback)) {
       throw std::invalid_argument("empty Executor callback");
     }
   }

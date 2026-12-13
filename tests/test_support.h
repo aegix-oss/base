@@ -79,8 +79,9 @@ inline TestLoopPtr NewLoop() {
   return TestLoopPtr(result->release());
 }
 
-// Direct scheduler policy tests still run entirely on their constructing thread.
-class TestTaskScheduler : public base::internal::TaskScheduler {
+// Direct scheduler policy tests still run entirely on their constructing
+// thread.
+class TestTaskScheduler : public base::TaskScheduler {
  public:
   explicit TestTaskScheduler(const base::Clock& clock) : TaskScheduler(clock) {
     Bind();

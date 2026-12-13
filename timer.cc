@@ -59,8 +59,7 @@ Timestamp Timer::deadline() const {
   return IsSet() ? task_->deadline : Timestamp::Zero();
 }
 
-Timer::Timer(std::shared_ptr<internal::ScheduledTask> task)
-    : task_(std::move(task)) {}
+Timer::Timer(std::shared_ptr<ScheduledTask> task) : task_(std::move(task)) {}
 
 #if BASE_ENABLE_COROUTINES
 Timer::Timer(std::shared_ptr<coro::detail::TimerContext> context)

@@ -11,10 +11,8 @@
 
 namespace base {
 class Timer;
-namespace internal {
 struct ScheduledTask;
 class TaskScheduler;
-}  // namespace internal
 namespace coro {
 namespace detail {
 class TimerContext;
@@ -54,9 +52,9 @@ namespace detail {
 class TimerContext {
  public:
   static std::shared_ptr<TimerContext> Create(
-      internal::TaskScheduler& scheduler);
+      TaskScheduler& scheduler);
   ~TimerContext();
-  const std::shared_ptr<internal::ScheduledTask>& task() const { return task_; }
+  const std::shared_ptr<ScheduledTask>& task() const { return task_; }
   void OnSet();
   void Cancel();
   void Close();
@@ -64,15 +62,15 @@ class TimerContext {
  private:
   friend class ::base::coro::TimerAwaiter;
   enum class Phase { kUnset, kPending, kCompleted };
-  internal::TaskScheduler* scheduler() const;
+  TaskScheduler* scheduler() const;
   bool Prepare(TimerAwaiter& waiter);
   void Release(TimerAwaiter& waiter, bool cancel);
   void Complete(Status result, bool defer);
   void Resume();
-  std::shared_ptr<internal::ScheduledTask> task_;
+  std::shared_ptr<ScheduledTask> task_;
   // A reusable deferred notification for Cancel/destruction, also usable when
   // the loop has stopped accepting ordinary tasks. It never measures a wait.
-  std::shared_ptr<internal::ScheduledTask> notification_;
+  std::shared_ptr<ScheduledTask> notification_;
   TimerAwaiter* waiter_ = nullptr;
   Phase phase_ = Phase::kUnset;
   Status result_;
