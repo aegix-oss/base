@@ -1,9 +1,7 @@
 #ifndef BASE_ONCE_CALLBACK_H_
 #define BASE_ONCE_CALLBACK_H_
 
-#if defined(__linux__) || defined(__APPLE__)
 #include <cassert>
-#endif
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -11,13 +9,12 @@
 #include <type_traits>
 #include <utility>
 
+#include "base/compiler.h"
+
 namespace base {
 class TaskScheduler;
-
-#if defined(__linux__) || defined(__APPLE__)
 class TaskQueue;
 class TaskProcessor;
-#endif
 
 // Recognize empty nullable callback wrappers without requiring every callable
 // object to define operator bool. Ordinary lambdas/functors are considered
@@ -188,7 +185,6 @@ class OnceCallback {
   }
 
  private:
-#if defined(__linux__) || defined(__APPLE__)
   friend class TaskQueue;
   friend class TaskProcessor;
   friend class TaskScheduler;
@@ -196,10 +192,6 @@ class OnceCallback {
   template <class F>
   static constexpr bool CanEmplaceTrivial =
       sizeof(std::decay_t<F>) <= 64 &&
-#if defined(__APPLE__)
-      // Larger captures retain the existing erased move path on Apple ARM.
-      sizeof(std::decay_t<F>) <= 2 * sizeof(void*) &&
-#endif
       alignof(std::decay_t<F>) <= alignof(std::max_align_t) &&
       std::is_trivially_constructible_v<std::decay_t<F>, F&&> &&
       std::is_trivially_destructible_v<std::decay_t<F>> &&
@@ -211,18 +203,13 @@ class OnceCallback {
 
   template <class F>
     requires(CanEmplaceTrivial<F>)
-#if defined(__ANDROID__)
-  __attribute__((always_inline))
-#endif
-  void EmplaceTrivial(F&& function) noexcept {
+  BASE_INLINE void EmplaceTrivial(F&& function) noexcept {
     // Only the scheduler can reuse an empty slot. Trivial inline construction
     // cannot throw, invoke user constructors or reenter publication.
     assert(!dispatch_);
     // Replace an empty wrapper in place, retaining the regular constructor.
     ::new (static_cast<void*>(this)) OnceCallback(std::forward<F>(function));
   }
-
-#endif
 
   alignas(std::max_align_t) std::byte storage_[64];
   void (*dispatch_)(void*, bool) = nullptr;

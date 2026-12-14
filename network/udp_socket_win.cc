@@ -151,6 +151,12 @@ Status UdpSocket::PlatformOpen() {
       return UnimplementedError("UDP receive coalescing unavailable");
     }
   }
+  // Select WSARecvFrom once, after optional features have been negotiated.
+  // Coalesced datagrams still need WSARecvMsg for the segment size.
+  if (!capabilities_.receive_destination && !capabilities_.receive_tos &&
+      !capabilities_.receive_hop_limit && !capabilities_.receive_coalescing) {
+    n.receive_message = nullptr;
+  }
   n.InitializeOperation(n.receive, Platform::Operation::kReceive);
   n.InitializeOperation(n.send, Platform::Operation::kSend);
   return {};
@@ -350,7 +356,8 @@ bool UdpSocket::SendPending() const {
 Status UdpSocket::DecodeReceive(int error, size_t bytes) {
   const bool truncated = error == WSAEMSGSIZE || error == ERROR_MORE_DATA;
   if (error && !truncated) {
-    return SocketError(error, "WSARecvMsg");
+    return SocketError(
+        error, platform_->receive_message ? "WSARecvMsg" : "WSARecvFrom");
   }
   auto& n = *platform_;
   auto& message = n.received;

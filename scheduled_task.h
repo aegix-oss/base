@@ -132,15 +132,7 @@ struct SchedulerIngress {
   BASE_INLINE uint64_t NextSequence() {
     const uint64_t value =
         next_sequence.fetch_add(1, std::memory_order_relaxed);
-#if defined(_MSC_VER)
-    // Keep diagnostic object cleanup off MSVC's successful inlined path.
-    // The sequence must still fail closed on overflow in Release builds.
-    if (value == UINT64_MAX) [[unlikely]] {
-      BASE_DCHECK(value != UINT64_MAX);
-    }
-#else
     BASE_DCHECK(value != UINT64_MAX);
-#endif
     return value;
   }
 

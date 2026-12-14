@@ -68,31 +68,19 @@ class TaskScheduler {
   }
 
   template <bool Scoped, class Callback>
-  // Clang otherwise retains a forwarding call with six shared-state arguments
-  // for nontrivial callbacks, including coroutine submissions.
-#if defined(__clang__)
-  BASE_INLINE
-#endif
-      std::conditional_t<Scoped, ScopedTask, bool> SubmitTask(
-          Callback&& callback,
-          const bool* run_allowed,
-          bool owner,
-          bool* wake_required,
-          const SchedulerBinding& binding,
-          SchedulerIngress& ingress) {
+  BASE_TASK_INLINE std::conditional_t<Scoped, ScopedTask, bool> SubmitTask(
+      Callback&& callback,
+      const bool* run_allowed,
+      bool owner,
+      bool* wake_required,
+      const SchedulerBinding& binding,
+      SchedulerIngress& ingress) {
     using Result = std::conditional_t<Scoped, ScopedTask, bool>;
-    auto publish = [&](TaskQueue& queue)
-#if defined(__linux__) || defined(__APPLE__)
-                       __attribute__((always_inline))
-#endif
-    -> Result {
-#if defined(__linux__) || defined(__APPLE__)
+    auto publish = [&](TaskQueue& queue) BASE_LAMBDA_INLINE -> Result {
       if constexpr (OnceCallback::CanEmplaceTrivial<Callback>) {
         queue.emplace_trivial(ingress.NextSequence(), run_allowed,
                               std::forward<Callback>(callback), Scoped);
-      } else
-#endif
-      {
+      } else {
         queue.emplace_back(ingress.NextSequence(), run_allowed,
                            std::forward<Callback>(callback), Scoped);
       }
@@ -106,13 +94,9 @@ class TaskScheduler {
     // The owner observes its own Stop writes, including reentrant construction;
     // producers serialize this final check with Stop using the queue mutex.
     if (owner) {
-#if defined(__ANDROID__)
       // Admission was acquired by the facade. A trivial capture runs no user
       // construction before publication, and only the owner can call Stop.
-      // Other platforms retain the recheck based on their measured tradeoffs.
-      if constexpr (!OnceCallback::CanEmplaceTrivial<Callback>)
-#endif
-      {
+      if constexpr (!OnceCallback::CanEmplaceTrivial<Callback>) {
         if (!binding.accepting.load(std::memory_order_relaxed)) {
           return {};
         }

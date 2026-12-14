@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "base/check.h"
+#include "base/compiler.h"
 #include "base/once_callback.h"
 #include "base/scheduled_task.h"
 
@@ -22,11 +23,8 @@ namespace base {
 // handles. Immediate callbacks use their own queue slots, not ScheduledTask
 // nodes or the deadline heap.
 //
-// Platform branches below preserve measured CPU tradeoffs, not OS API
-// requirements. Lifetime caching, trivial emplacement and consumed-batch
-// cleanup are portable in principle, but are not uniformly faster on
-// all platforms. Apple uses trivial emplacement only for small captures.
-// See docs/023 for the current measurements and retained platform choices.
+// Linux and Android retain the scheduler lifetime in each reusable slot.
+// Trivial emplacement and consumed-batch cleanup share one implementation.
 
 // Stable query state for scoped immediate handles. A slot creates this lazily
 // and reuses it across submissions; old handles retain their own sequence.
@@ -80,7 +78,7 @@ class TaskQueue {
                     const bool* run_allowed,
                     OnceCallback&& callback,
                     bool track_pending = true) {
-    if (size_ == entries_.size()) {
+    if (NeedsGrowth()) {
       Grow(sequence, run_allowed, std::move(callback), track_pending);
       return;
     }
@@ -97,18 +95,13 @@ class TaskQueue {
     ++size_;
   }
 
-#if defined(__linux__) || defined(__APPLE__)
   template <class Callback>
     requires(OnceCallback::CanEmplaceTrivial<Callback>)
-#if defined(__ANDROID__)
-  __attribute__((always_inline))
-#endif
-
-  void emplace_trivial(uint64_t sequence,
-                       const bool* run_allowed,
-                       Callback&& callback,
-                       bool track_pending) {
-    if (size_ == entries_.size()) {
+  BASE_INLINE void emplace_trivial(uint64_t sequence,
+                                   const bool* run_allowed,
+                                   Callback&& callback,
+                                   bool track_pending) {
+    if (NeedsGrowth()) {
       Grow(sequence, run_allowed,
            OnceCallback(std::forward<Callback>(callback)), track_pending);
       return;
@@ -125,7 +118,7 @@ class TaskQueue {
     }
     ++size_;
   }
-#endif
+
   void swap(TaskQueue& other) noexcept {
     entries_.swap(other.entries_);
     std::swap(size_, other.size_);
@@ -135,7 +128,6 @@ class TaskQueue {
   // Only after every entry in a frozen batch was consumed successfully.
   // Exceptions retain the normal clear/Stop cleanup path.
   void clear_consumed() noexcept {
-#if defined(__linux__) || defined(__APPLE__)
 #ifndef NDEBUG
     for (size_t i = 0; i != size_; ++i) {
       BASE_DCHECK(!(*this)[i].callback);
@@ -144,9 +136,6 @@ class TaskQueue {
     }
 #endif
     size_ = 0;
-#else
-    clear();
-#endif
   }
 
   void clear() noexcept {
@@ -158,6 +147,16 @@ class TaskQueue {
   }
 
  private:
+  bool NeedsGrowth() const {
+#if BASE_LINUX_ARM32_GCC
+    // Avoid deque iterator arithmetic for the first reusable slot on ARM GCC.
+    if (size_ == 0) {
+      return first_ == nullptr;
+    }
+#endif
+    return size_ == entries_.size();
+  }
+
   // Allocation and deque-map growth stay off the reusable-slot inline path.
   void Grow(uint64_t sequence,
             const bool* run_allowed,

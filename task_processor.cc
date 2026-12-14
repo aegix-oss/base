@@ -64,8 +64,7 @@ bool TaskProcessor::RunTasks() {
 }
 #endif
 
-#if defined(__linux__) && defined(__arm__) && defined(__GNUC__) && \
-    !defined(__clang__)
+#if BASE_LINUX_ARM32_GCC
 uint64_t TaskProcessor::BeginTurnWithoutOwnerTasks() {
   BASE_DCHECK(IsOwner());
   immediate_.BeginTurn();

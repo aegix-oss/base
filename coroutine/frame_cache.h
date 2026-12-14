@@ -6,6 +6,16 @@ namespace corral::detail {
 // Bounded frame recycling; no live coroutine/capture is retained.
 // A raw block can be returned on another thread. Cache it there, with no link
 // to the allocating thread or to any Executor's lifetime.
+// A single TLS pointer load avoids the repeated
+// destructor-registration guard and retirement check on the warm path.
+#if defined(__APPLE__) || defined(__ANDROID__) || \
+    (defined(__linux__) && defined(__arm__))
+inline constexpr bool cacheFramePointer = true;
+#else
+inline constexpr bool cacheFramePointer = false;
+#endif
+class FrameCache;
+inline thread_local FrameCache* activeFrameCache = nullptr;
 inline thread_local bool frameCacheRetired = false;
 class FrameCache {
   static constexpr std::size_t MinBlockSize = 64;
@@ -21,6 +31,9 @@ class FrameCache {
 
  public:
   ~FrameCache() {
+    if constexpr (cacheFramePointer) {
+      activeFrameCache = nullptr;
+    }
     frameCacheRetired = true;
     for (auto* head : free_) {
       while (head) {
@@ -42,12 +55,20 @@ class FrameCache {
                           : 5;
   }
   static FrameCache* current() {
+    if constexpr (cacheFramePointer) {
+      if (activeFrameCache) {
+        return activeFrameCache;
+      }
+    }
     // A TLS Task constructed before this cache can be destroyed after it.
     // Keep the trivial flag alive and fall back to direct deletion then.
     if (frameCacheRetired) {
       return nullptr;
     }
     thread_local FrameCache cache;
+    if constexpr (cacheFramePointer) {
+      activeFrameCache = &cache;
+    }
     return &cache;
   }
   static void* allocate(std::size_t size) {

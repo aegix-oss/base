@@ -20,7 +20,7 @@
 namespace base {
 
 struct UdpSocket::Platform {
-#if defined(__ANDROID__)
+#if defined(__linux__)
   bool plain_receive = false;
 #endif
   sockaddr_storage peer{};
@@ -48,10 +48,10 @@ void UdpSocket::PlatformDeleter::operator()(Platform* value) const noexcept {
 
 namespace {
 
-StatusOr<PacketInfo> DecodeInfo(msghdr& message,
-                                uint16_t port,
-                                size_t& segment) {
-  PacketInfo info;
+Status DecodeInfo(msghdr& message,
+                  uint16_t port,
+                  size_t& segment,
+                  PacketInfo& info) {
   for (auto* c = CMSG_FIRSTHDR(&message); c; c = CMSG_NXTHDR(&message, c)) {
     if (c->cmsg_len < CMSG_LEN(0)) {
       return DataLossError("invalid UDP control header");
@@ -154,7 +154,7 @@ StatusOr<PacketInfo> DecodeInfo(msghdr& message,
 #endif
   }
 
-  return info;
+  return {};
 }
 
 // Initialize only control bytes submitted to the kernel, including padding.
@@ -353,13 +353,13 @@ Status UdpSocket::PlatformOpen() {
     return UnimplementedError(
         "segmented UDP send is not available on this path");
   }
-#if defined(__ANDROID__)
-  // Bionic's plain receive path avoids ancillary-message setup. The same
-  // experiment did not improve both modes on musl; keep that path unchanged.
-  platform_->plain_receive = !capabilities_.receive_destination &&
-      !capabilities_.receive_tos && !capabilities_.receive_hop_limit &&
-      !capabilities_.receive_timestamp && !capabilities_.receive_drop_counter &&
-      !capabilities_.receive_coalescing;
+#if defined(__linux__)
+  // Linux recvfrom with MSG_TRUNC reports the original datagram length.
+  // Keep recvmsg whenever a control message can carry requested metadata.
+  platform_->plain_receive =
+      !capabilities_.receive_destination && !capabilities_.receive_tos &&
+      !capabilities_.receive_hop_limit && !capabilities_.receive_timestamp &&
+      !capabilities_.receive_drop_counter && !capabilities_.receive_coalescing;
 #endif
   return {};
 }
@@ -402,27 +402,28 @@ UdpSocket::IoResult UdpSocket::TryReceive() {
   message.msg_controllen = n.receive_control.size();
   message.msg_flags = 0;
   ssize_t count;
-#if defined(__ANDROID__)
+#if defined(__linux__)
   if (n.plain_receive) {
     message.msg_controllen = 0;
     do {
-      count = recvfrom(fd_, receive_buffer_.data(), options_.max_receive_packet_size,
-                       MSG_DONTWAIT | MSG_TRUNC,
-                       reinterpret_cast<sockaddr*>(&n.peer), &message.msg_namelen);
+      count =
+          recvfrom(fd_, receive_buffer_.data(),
+                   options_.max_receive_packet_size, MSG_DONTWAIT | MSG_TRUNC,
+                   reinterpret_cast<sockaddr*>(&n.peer), &message.msg_namelen);
     } while (count < 0 && errno == EINTR);
     if (count > static_cast<ssize_t>(options_.max_receive_packet_size)) {
       message.msg_flags = MSG_TRUNC;
     }
   } else
 #endif
-  do {
-    count = recvmsg(fd_, &message,
-                    MSG_DONTWAIT
+    do {
+      count = recvmsg(fd_, &message,
+                      MSG_DONTWAIT
 #if defined(__linux__)
-                        | MSG_TRUNC
+                          | MSG_TRUNC
 #endif
-    );
-  } while (count < 0 && errno == EINTR);
+      );
+    } while (count < 0 && errno == EINTR);
   if (count >= 0) {
     return {IoResult::kComplete, 0, static_cast<size_t>(count)};
   }
@@ -593,9 +594,12 @@ Status UdpSocket::DecodeReceive(int error, size_t bytes) {
   auto decode = [&](msghdr& message, size_t length,
                     ConstBuffer payload) -> Status {
     size_t segment = 0;
-    auto info = DecodeInfo(message, local_.port(), segment);
-    if (!info.ok()) {
-      return info.status();
+    PacketInfo info;
+    if (message.msg_controllen) {
+      auto status = DecodeInfo(message, local_.port(), segment, info);
+      if (!status.ok()) {
+        return status;
+      }
     }
     std::optional<size_t> original;
 #if defined(__linux__)
@@ -604,7 +608,7 @@ Status UdpSocket::DecodeReceive(int error, size_t bytes) {
 #endif
     return StoreReceive(
         length, static_cast<sockaddr*>(message.msg_name), message.msg_namelen,
-        *info, message.msg_flags & MSG_TRUNC, message.msg_flags & MSG_CTRUNC,
+        info, message.msg_flags & MSG_TRUNC, message.msg_flags & MSG_CTRUNC,
         segment, original, payload);
   };
 #if defined(__linux__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 21)

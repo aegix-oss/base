@@ -123,13 +123,11 @@ class TaskProcessor {
       if (wake_required) {
         *wake_required = !owner;
       }
-#if defined(__linux__) || defined(__APPLE__)
       if constexpr (OnceCallback::CanEmplaceTrivial<Callback>) {
         return immediate_.SubmitTask<Scoped>(std::forward<Callback>(callback),
                                              run_allowed, owner, wake_required,
                                              binding_, ingress_);
       }
-#endif
       OnceCallback task(std::forward<Callback>(callback));
       return immediate_.SubmitTask<Scoped>(std::move(task), run_allowed, owner,
                                            wake_required, binding_, ingress_);
@@ -160,8 +158,7 @@ class TaskProcessor {
   uint64_t BeginTurn();
 #else
   BASE_INLINE uint64_t BeginTurn() {
-#if defined(__linux__) && defined(__arm__) && defined(__GNUC__) && \
-    !defined(__clang__)
+#if BASE_LINUX_ARM32_GCC
     // ARM GCC's non-LTO build benefits from an independent idle/I/O frame.
     // Keep the frequent owner-post turn inline without inflating that path.
     if (!immediate_.HasOwnerTasks()) {
@@ -236,8 +233,7 @@ class TaskProcessor {
 
  private:
   uint64_t CollectSubmitted();
-#if defined(__linux__) && defined(__arm__) && defined(__GNUC__) && \
-    !defined(__clang__)
+#if BASE_LINUX_ARM32_GCC
   uint64_t BeginTurnWithoutOwnerTasks();
 #endif
   // These two ABI boundaries keep publication code out of every I/O caller.

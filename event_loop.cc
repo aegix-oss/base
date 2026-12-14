@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/compiler.h"
 #include "base/logging.h"
 #if defined(_WIN32)
 #include "base/iocp_event_loop.h"
@@ -512,6 +513,21 @@ base::Status EventLoop::DispatchSocketEvents() {
   // Reentrant notifications then create future work instead of modifying the
   // event mask currently being delivered to a listener.
   socket_batch_.clear();
+#if BASE_LINUX_ARM32_GCC
+  // A lone edge-triggered registration is the entire snapshot. Hold it
+  // locally and clear its queue flags before invoking a reentrant listener.
+  if (pending_sockets_.size() == 1 && SupportsEdgeTriggered()) {
+    auto registration = std::move(pending_sockets_.front());
+    pending_sockets_.pop_front();
+    const auto events = registration->pending;
+    registration->pending = 0;
+    registration->queued = false;
+    if (registration->active) {
+      registration->listener->OnSocketEvent(this, registration->fd, events);
+    }
+    return base::OkStatus();
+  }
+#endif
   const size_t count = std::min<size_t>(128, pending_sockets_.size());
   for (size_t i = 0; i < count; ++i) {
     auto registration = std::move(pending_sockets_.front());
