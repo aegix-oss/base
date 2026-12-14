@@ -10,8 +10,12 @@ namespace io_compare {
 template <class Adapter>
 class CoroutineExtra {
  public:
-  explicit CoroutineExtra(const Options& options)
-      : options_(options), record_(options) {}
+  template <class... Args>
+  explicit CoroutineExtra(const Options& options, Args... args)
+      // These cases never record deadlines. Reserving an unused timing buffer
+      // changes the heap layout of coroutine frames with the sample duration.
+      : options_(options), record_(options, /*collect_lateness=*/false),
+        adapter_(args...) {}
 
   void Run() {
     Require(options_.coroutine, "extra cases require coroutine mode");
@@ -27,7 +31,9 @@ class CoroutineExtra {
         do {
           uint64_t actual = 0;
           const uint64_t first = next_;
-          for (unsigned i = 0; i != 256; ++i) actual += co_await Value(next_++);
+          for (unsigned i = 0; i != 256; ++i) {
+            actual += co_await Value(next_++);
+          }
           Require(actual == 256 * first + 255 * 256 / 2,
                   "nested task returned an incorrect value");
         } while (record_.Tick(256));

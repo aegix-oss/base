@@ -1,9 +1,12 @@
 #include "base/executor.h"
+#include "base_options.h"
 #include "coroutine_extra.h"
 
 namespace {
 class BaseCoroutineAdapter {
  public:
+  explicit BaseCoroutineAdapter(base::CoroutineResumeMode mode)
+      : executor_("", mode) {}
   template <class T>
   using Task = base::coro::Task<T>;
   static const char* Name() { return "base"; }
@@ -34,8 +37,8 @@ class BaseCoroutineAdapter {
 
 int main(int argc, char** argv) {
   try {
-    io_compare::CoroutineExtra<BaseCoroutineAdapter>(
-        io_compare::Options::Parse(argc, argv)).Run();
+    io_compare::RunBaseBenchmark<
+        io_compare::CoroutineExtra<BaseCoroutineAdapter>>(argc, argv);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

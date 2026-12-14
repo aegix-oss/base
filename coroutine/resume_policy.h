@@ -85,7 +85,7 @@ class ResumePolicy final {
   Drive* const drive_;
   bool accepting_ = false;
   bool retiring_ = false;
-#if defined(__arm__) && defined(__linux__)
+#if defined(__linux__) && (defined(__arm__) || defined(__x86_64__))
   // Only one direct child may run inside a parent's await_suspend.
   bool inChild_ = false;
 #endif

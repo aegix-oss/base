@@ -41,6 +41,19 @@ library intentionally keeps IPO disabled for both adapters.
 
 ## Run
 
+For Linux comparisons, report **Linux ARM32** and **Linux x86-64** separately.
+Cross-compile for the ARM device and run the native x86-64 build on the Linux
+build host. Compare each against its own local Boost and historical binaries.
+Keep the workload, timing and default Executor mode identical across the two
+Linux runs. Do not pool their timings.
+
+The base benchmarks default to `kBaseChained` when built with coroutine
+support. The runner passes `--resume-mode=base_chained` to base and checks
+the reported mode. Use `--resume-mode=corral_fifo` to measure the native
+queue in a separate output directory. The peer, Boost and standalone Asio
+do not receive this option. Rebuild the base adapters before using this
+runner with older binaries.
+
 ```sh
 python3 base/benchmarks/io_compare/run.py \
   --bin build-io-compare/benchmarks/io_compare \

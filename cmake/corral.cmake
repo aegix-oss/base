@@ -34,10 +34,12 @@ function(base_prepare_corral_headers source_dir include_dir)
     list(APPEND patches 0005-corral_android_executor_result.patch)
   endif()
   list(APPEND patches 0006-corral_resume_policy.patch)
-  # Only the measured 32-bit targets use the bounded native Task handoff.
+  # Keep the native Task handoff limited to measured compiler/ABI pairs.
   if((ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a") OR
-     (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
-      AND CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND CMAKE_SIZEOF_VOID_P EQUAL 4))
+     (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$"
+      AND ((CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND CMAKE_SIZEOF_VOID_P EQUAL 4) OR
+           (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+            AND CMAKE_SIZEOF_VOID_P EQUAL 8))))
     list(APPEND patches 0007-corral_arm_resume.patch)
     list(APPEND headers detail/TaskAwaiter.h)
   endif()

@@ -1,4 +1,22 @@
 cmake_minimum_required(VERSION 3.19)
+
+# Select a compiler only on the first native, standalone Linux configure.
+# Respect the caller's toolchain, environment and existing build directory.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR
+   AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux"
+   AND NOT DEFINED CMAKE_SYSTEM_NAME AND NOT DEFINED CMAKE_CXX_COMPILER
+   AND NOT DEFINED CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMAKE_TOOLCHAIN_FILE}
+   AND NOT DEFINED ENV{CXX})
+  cmake_host_system_information(RESULT base_host_arch QUERY OS_PLATFORM)
+  if(base_host_arch STREQUAL "x86_64")
+    find_program(base_clangxx NAMES clang++)
+    if(base_clangxx)
+      set(CMAKE_CXX_COMPILER "${base_clangxx}" CACHE FILEPATH "C++ compiler")
+    endif()
+    unset(base_clangxx CACHE)
+  endif()
+endif()
+
 project(base LANGUAGES CXX)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)

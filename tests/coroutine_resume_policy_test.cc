@@ -27,6 +27,24 @@ Task<int> Deep(int n) {
   co_return value + 1;
 }
 
+Task<uint64_t> Immediate(uint64_t value, bool fail = false) {
+  if (fail) throw value;
+  co_return value;
+}
+
+Task<uint64_t> Suspended(Executor& executor) {
+  co_await executor.Yield();
+  co_return 0xabcdef0123456789ULL;
+}
+
+Task<int> QueueBeforeReturning(corral::Executor& queue, int& order) {
+  std::vector<uintptr_t> stack;
+  corral::collectAsyncStackTrace(std::back_inserter(stack));
+  REQUIRE(stack.size() >= 2);
+  queue.schedule([&order]() noexcept { order = 1; });
+  co_return 7;
+}
+
 std::string trace;
 Task<void> Parent() {
   trace += 'P';
@@ -189,6 +207,23 @@ void CheckRun(Mode mode, bool wfmo) {
     REQUIRE(!stack.empty());
     auto result = co_await Deep(10000);
     REQUIRE(result == 10000);
+    constexpr uint64_t high = 0xfedcba9876543210ULL;
+    for (uint64_t i = 0; i < 4096; ++i) {
+      auto value = co_await Immediate(high + i);
+      REQUIRE(value == high + i);
+    }
+    try {
+      (void)co_await Immediate(high, true);
+      REQUIRE(false);
+    } catch (uint64_t error) {
+      REQUIRE(error == high);
+    }
+    auto later = co_await Suspended(executor);
+    REQUIRE(later == 0xabcdef0123456789ULL);
+    int order = 0;
+    auto& queue = *Peer::Nursery(Peer::Scope(executor)).executor();
+    auto queued = co_await QueueBeforeReturning(queue, order);
+    REQUIRE(queued == 7 && order == 1);
     for (bool fail : {false, true}) {
       Executor inner("", mode == chained ? fifo : chained);
       try {

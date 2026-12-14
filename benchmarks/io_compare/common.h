@@ -151,9 +151,12 @@ struct Sample {
 // One recorder per target. No output, sorting, or growth during measurement.
 class Recorder {
  public:
-  explicit Recorder(const Options& options) : options_(options) {
+  explicit Recorder(const Options& options, bool collect_lateness = true)
+      : options_(options) {
     samples_.reserve(options.samples);
-    errors_.reserve(size_t(options.samples) * options.sample_ms * 2 + 1024);
+    if (collect_lateness) {
+      errors_.reserve(size_t(options.samples) * options.sample_ms * 2 + 1024);
+    }
   }
 
   void Start() {

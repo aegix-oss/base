@@ -91,6 +91,9 @@ def main():
     parser.add_argument("--adb")
     parser.add_argument("--serial")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--resume-mode", choices=["corral_fifo", "base_chained"],
+                        default="base_chained",
+                        help="base Executor mode (default: base_chained), ignored by other libraries")
     parser.add_argument("--filter", default="")
     parser.add_argument("--passes", type=int, default=3)
     parser.add_argument("--resume", action="store_true", help="continue a stopped suite, preserving completed runs")
@@ -112,7 +115,7 @@ def main():
     metadata = dict(platform=args.platform, host=platform.platform(), time=time.time(),
                     samples=samples, sample_ms=sample_ms, warmup_ms=warmup_ms,
                     passes=1 if args.smoke else args.passes, bin=args.bin,
-                    adb_serial=args.serial, command=os.sys.argv)
+                    adb_serial=args.serial, command=os.sys.argv, resume_mode=args.resume_mode)
     if not adb:
         metadata["binary_sha256"] = {
             name: hashlib.sha256((Path(args.bin) / (name + suffix)).read_bytes()).hexdigest()
@@ -123,6 +126,8 @@ def main():
             stdin=subprocess.DEVNULL, text=True, errors="replace")
     if args.resume:
         original = json.loads((output / "metadata.json").read_text(encoding="utf-8"))
+        if original.get("resume_mode") != args.resume_mode:
+            raise RuntimeError("resume configuration mismatch: resume_mode")
         for field in ["platform", "samples", "sample_ms", "warmup_ms", "passes", "bin"]:
             if original[field] != metadata[field]:
                 raise RuntimeError(f"resume configuration mismatch: {field}")
@@ -162,6 +167,8 @@ def main():
                             peer = Child(peer_command, output / (key + "-peer.log"), adb)
                             children.append(peer)
                             command.append(str(peer.port()))
+                        if library == "base" and args.resume_mode:
+                            command.append("--resume-mode=" + args.resume_mode)
                         target = Child(command, output / (key + ".log"), adb)
                         children.append(target)
                         if case.endswith("_receive"):
@@ -176,6 +183,13 @@ def main():
                         if len(records) != 1:
                             raise RuntimeError("missing or duplicate target result")
                         record = records[0]
+                        if library == "base" and args.resume_mode:
+                            bound = args.resume_mode == "base_chained"
+                            marker = f"RESUME_MODE {args.resume_mode} bound={int(bound)}"
+                            lines = (output / (key + ".log")).read_text(encoding="utf-8").splitlines()
+                            if marker not in lines:
+                                raise RuntimeError("base resume mode confirmation missing")
+                            record.update(resume_mode=args.resume_mode, bound=bound)
                         if len(record["samples"]) != samples:
                             raise RuntimeError("incomplete sample count")
                         if peer:

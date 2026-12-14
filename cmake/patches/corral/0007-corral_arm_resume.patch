@@ -1,11 +1,16 @@
 --- a/corral/detail/Promise.h
 +++ b/corral/detail/Promise.h
-@@ -43,4 +43,7 @@
+@@ -43,4 +43,12 @@
  
  class BasePromise;
 +template <class> class TaskAwaiter;
 +template <class T> inline constexpr bool nativeTaskAwaiter = false;
++#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)
++// Preserve symmetric transfer for GCC's void nursery roots.
++template <class T> inline constexpr bool nativeTaskAwaiter<TaskAwaiter<T>> = !std::is_void_v<T>;
++#else
 +template <class T> inline constexpr bool nativeTaskAwaiter<TaskAwaiter<T>> = true;
++#endif
  template <class T> class Promise;
  class YieldsLikeAwaitTag {};
 @@ -217,4 +220,5 @@
@@ -206,7 +211,7 @@
 @@ -316,6 +316,22 @@
          if (ready_ == &buffer_ && !buffer_.empty()) ++policy_->queued_;
  #endif
-+#if defined(__ANDROID__)
++#if defined(__ANDROID__) || (defined(__linux__) && defined(__arm__) && defined(__clang__))
 +        if (ready_ != &buffer_ || !buffer_.empty()) return false;
 +        auto* active = current();
 +        if (active == this) return policy_->offer(p);

@@ -14,7 +14,7 @@
 - 通过 `CreateTimer()` 创建可复用的单次定时器。使用事件循环的单调时钟设置绝对截止时间，之后可取消或重新设定。
 - 使用 `ByteReader` 和 `ByteWriter` 读写二进制数据，包括 QUIC 变长整数；使用 `BufferPool` 复用缓冲区。
 
-查看 [base 与 Boost.Asio 性能对比报告](docs/boost-asio-comparison.zh-CN.md)，了解 Windows、Linux、macOS 和 Android 上的任务与协程开销、定时器精度和 TCP/UDP 收发表现。
+查看 [base 与 Boost.Asio 性能对比报告](docs/boost-asio-comparison.zh-CN.md)，了解 Sunxi Linux、x86-64 Linux、Sunxi Android、macOS 和 Windows 上的任务、定时器与 TCP/UDP 表现。Linux 分列 GCC 和 Clang，协程用例还比较链式与 FIFO 恢复。
 
 ## 事件循环架构
 

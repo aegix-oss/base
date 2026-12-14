@@ -14,7 +14,9 @@ class Workload {
  public:
   using Task = typename Adapter::template Task<void>;
 
-  explicit Workload(const Options& options) : options_(options), record_(options) {}
+  template <class... Args>
+  explicit Workload(const Options& options, Args... args)
+      : options_(options), record_(options), adapter_(args...) {}
 
   void Run() {
     const auto cpu = PinThread(options_.test == "post_external" ? 0 : 1);
