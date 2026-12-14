@@ -1,0 +1,22 @@
+Android ARMv7: read the executor before Clang reuses the awaiter slot
+
+With NDK r27d at -O3, Clang can zero the next coroutine local before
+loading the result from the same frame offset. Pin the load before
+slot reuse even under ThinLTO, without a hardware fence. See
+CheckReadyQueue in tests/coroutine_test.cc.
+
+--- a/corral/Executor.h
++++ b/corral/Executor.h
+@@ -368,7 +368,11 @@
+     }
+     bool await_ready() const noexcept { return executor_ != nullptr; }
+     Handle await_suspend(Handle h) { return h; }
+-    Executor* await_resume() { return executor_; }
++    Executor* await_resume() {
++        auto* result = executor_;
++        __asm__ volatile("" : : "r"(result) : "memory");
++        return result;
++    }
+ };
+
+ template <std::output_iterator<TreeDumpElement> OutIt> class CollectTreeImpl {

@@ -1,0 +1,34 @@
+--- a/corral/Executor.h
++++ b/corral/Executor.h
+@@ -180,7 +180,10 @@
+     /// of context, and should be trivially copyable and destructible.
+     void runSoon(detail::TrivialCallable<void> auto c) {
+         schedule(c);
+-        runSoon();
++        // An active drain will pick up the queued callback in FIFO order.
++        if (!running_) {
++            runSoon();
++        }
+     }
+
+     /// Runs executor loop until it's empty.
+--- a/corral/detail/Queue.h
++++ b/corral/detail/Queue.h
+@@ -97,7 +97,7 @@
+     }
+
+     template <class U> void push_back(U&& u) {
+-        if (size_ == capacity_) {
++        if (size_ == capacity_) [[unlikely]] {
+             grow();
+         }
+         new (tail_) T(std::forward<U>(u));
+@@ -108,7 +108,7 @@
+     }
+
+     template <class... Args> void emplace_back(Args&&... args) {
+-        if (size_ == capacity_) {
++        if (size_ == capacity_) [[unlikely]] {
+             grow();
+         }
+         new (tail_) T(std::forward<Args>(args)...);

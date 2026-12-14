@@ -54,6 +54,24 @@ coro::Task<int> CheckOperandTask(base::Executor& executor) {
   co_return 42;
 }
 
+coro::Task<int> ImmediateChild(int& progress) {
+  REQUIRE(progress == 256);
+  co_return 42;
+}
+
+coro::Task<void> CheckReadyQueue() {
+  auto* runner = co_await corral::getExecutor();
+  int progress = 0;
+  // Exercise growth as well as the common non-full queue. None of these
+  // callbacks may reenter us, and the child must start behind all of them.
+  for (int i = 0; i < 256; ++i) {
+    runner->runSoon([&progress]() noexcept { ++progress; });
+  }
+  REQUIRE(progress == 0);
+  const auto result = co_await ImmediateChild(progress);
+  REQUIRE(result == 42);
+}
+
 void Basics(bool current_thread) {
   base::Executor executor;
   std::vector<int> order;
@@ -74,6 +92,7 @@ void Basics(bool current_thread) {
                   7);  // Coroutine-lambda captures stay alive across awaits.
           auto value = co_await Child(executor);
           REQUIRE(*value == 42);
+          co_await CheckReadyQueue();
           BASE_CHECK_EQ(co_await CheckOperandTask(executor), 42);
           auto& loop = executor.event_loop();
           auto deadline = loop.clock().Now() + TimeDelta::FromMilliseconds(2);

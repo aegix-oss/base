@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "base/check.h"
+#include "base/compiler.h"
 #include "base/network/udp_send_batch.h"
 #include "base/network/udp_socket.h"
 
@@ -395,6 +396,10 @@ UdpSocket::IoResult UdpSocket::TryReceive() {
     // Old kernels may lack the syscall despite newer libc headers.
     n.batch.reset();
     capabilities_.native_batch_receive = false;
+#if BASE_LINUX_ARM32_GCC
+    // A plain recvfrom may now reuse a slot previously filled by recvmmsg.
+    storage_.packets.front() = {};
+#endif
   }
 #endif
   auto& message = n.receive_message;
@@ -624,6 +629,34 @@ Status UdpSocket::DecodeReceive(int error, size_t bytes) {
         return status;
       }
     }
+    return {};
+  }
+#endif
+#if BASE_LINUX_ARM32_GCC
+  if (platform_->plain_receive) {
+    // recvfrom cannot deliver ancillary data or GRO segments. The bound
+    // address is fixed, so only the peer, time and payload vary per read.
+    const auto& message = platform_->receive_message;
+    auto address = SocketAddress::FromNative(
+        static_cast<sockaddr*>(message.msg_name), message.msg_namelen);
+    if (!address.ok()) {
+      return address.status();
+    }
+    const size_t copied = std::min(bytes, options_.max_receive_packet_size);
+    auto& packet = storage_.packets.front();
+    packet.payload = std::span(receive_buffer_).first(copied);
+    packet.peer = *address;
+    packet.info.dispatch_time = loop_.clock().Now();
+    if (local_.host().IsInitialized() && !packet.info.local_address) {
+      const auto any =
+          local_.host().IsIPv4() ? IpAddress::Any4() : IpAddress::Any6();
+      if (!(local_.host() == any)) {
+        packet.info.local_address = local_;
+      }
+    }
+    packet.payload_truncated = copied < bytes;
+    packet.original_payload_size = bytes;
+    storage_.count = 1;
     return {};
   }
 #endif

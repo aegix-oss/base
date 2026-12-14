@@ -20,14 +20,31 @@ function(base_prepare_corral_headers source_dir include_dir)
     list(APPEND patches 0002-corral_msvc.patch)
   endif()
   list(APPEND patches 0003-corral_frame_cache.patch)
+  set(headers detail/ABI.h detail/Promise.h)
+  # The ready-queue hints helped these Clang targets. On ARM GCC the
+  # improvement was small and 1 ms coroutine timers became more expensive.
+  if((ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a") OR
+     (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang"
+      AND (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+           (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"))))
+    list(APPEND patches 0004-corral_executor.patch)
+    list(APPEND headers Executor.h detail/Queue.h)
+  endif()
+  if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a")
+    list(APPEND patches 0005-corral_android_executor_result.patch)
+  endif()
 
-  # Normalize the two patch inputs to LF, including in offline builds.
+  # Normalize patch inputs to LF, including in offline builds.
   # Never apply patches to the checkout or to the published include directory.
   set(work_dir "${CMAKE_CURRENT_BINARY_DIR}/corral-patch-work")
-  set(detail_dir "${work_dir}/corral/detail")
-  foreach(header IN ITEMS ABI.h Promise.h)
-    configure_file("${source_dir}/corral/detail/${header}"
-                   "${detail_dir}/${header}" @ONLY NEWLINE_STYLE LF)
+  set(inputs "")
+  set(exclusions "")
+  foreach(header IN LISTS headers)
+    set(input "${work_dir}/corral/${header}")
+    configure_file("${source_dir}/corral/${header}" "${input}"
+                   @ONLY NEWLINE_STYLE LF)
+    list(APPEND inputs "${input}")
+    list(APPEND exclusions PATTERN "corral/${header}" EXCLUDE)
   endforeach()
 
   # Inside a checkout Git can silently skip paths outside its current prefix.
@@ -35,7 +52,6 @@ function(base_prepare_corral_headers source_dir include_dir)
   set(git_apply "${CMAKE_COMMAND}" -E env --unset=GIT_DIR --unset=GIT_WORK_TREE
       "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
       "${GIT_EXECUTABLE}" -c core.autocrlf=false apply)
-  set(inputs "${detail_dir}/ABI.h" "${detail_dir}/Promise.h")
   foreach(name IN LISTS patches)
     set(patch "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches/corral/${name}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
@@ -63,16 +79,19 @@ function(base_prepare_corral_headers source_dir include_dir)
   endforeach()
 
   # Publish only after all patches succeed. Keep unchanged header timestamps.
-  file(COPY "${source_dir}/corral" DESTINATION "${include_dir}"
-       PATTERN "ABI.h" EXCLUDE PATTERN "Promise.h" EXCLUDE)
-  execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${inputs} "${include_dir}/corral/detail"
-    RESULT_VARIABLE result
-  )
+  file(COPY "${source_dir}/corral" DESTINATION "${include_dir}" ${exclusions})
+  foreach(header IN LISTS headers)
+    execute_process(
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+              "${work_dir}/corral/${header}" "${include_dir}/corral/${header}"
+      RESULT_VARIABLE result
+    )
+    if(NOT result STREQUAL "0")
+      file(REMOVE ${inputs})
+      message(FATAL_ERROR "Failed to publish corral header ${header} to ${include_dir}")
+    endif()
+  endforeach()
   file(REMOVE ${inputs})
-  if(NOT result STREQUAL "0")
-    message(FATAL_ERROR "Failed to publish patched corral headers to ${include_dir}")
-  endif()
   configure_file("${CMAKE_CURRENT_SOURCE_DIR}/coroutine/frame_cache.h"
                  "${include_dir}/corral/detail/FrameCache.h" COPYONLY)
 endfunction()

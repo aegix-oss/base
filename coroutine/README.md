@@ -27,8 +27,15 @@ With coroutines enabled, CMake requires Git even for offline builds.
 [patches](../cmake/patches/corral) in order. Clang and AppleClang use
 `0001-corral_clang.patch` except in MSVC mode. MSVC uses
 `0002-corral_msvc.patch`. All compilers use `0003-corral_frame_cache.patch`.
+Android armeabi-v7a and macOS arm64 with AppleClang also use
+`0004-corral_executor.patch`. It keeps callbacks queued in FIFO order,
+skips a redundant call while the executor is running, and marks queue
+growth as unlikely.
+On Android armeabi-v7a, `0005-corral_android_executor_result.patch` also
+keeps the executor pointer load inside `await_resume()` so Clang reads
+it before reusing the awaiter's storage for another coroutine local.
 
-CMake works on temporary copies of `ABI.h` and `Promise.h` in the build
+CMake works on temporary copies of the selected headers in the build
 directory. It skips each patch that passes `git apply --reverse --check`.
 If a remaining patch fails, configuration stops before publishing any headers.
 The upstream checkout stays unchanged.
