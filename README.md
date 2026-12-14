@@ -13,6 +13,8 @@
 - Schedule work with `PostTask()`, returning `ScopedTask`, or `PostDelayedTask()`, returning `ScopedDelayedTask`. `PostTask` uses the immediate queue; `PostDelayedTask` always uses scheduled nodes and converts nonpositive delays to 500 microseconds. Positive delays are preserved. The handle cancels pending work when destroyed. Keep it on the loop thread for cancellation, or call `Detach()` to let the task run independently. Timers remain separate reusable objects created by `CreateTimer()`.
 - Schedule a reusable one-shot timer with `CreateTimer()`. Set its absolute deadline using the loop's monotonic clock, then cancel or rearm it as needed.
 - Read and write binary data, including QUIC variable-length integers, with `ByteReader` and `ByteWriter`. Use `BufferPool` for reusable buffer storage.
+- Generate [secure random bytes](#secure-random-bytes) using the operating system.
+- [Inspect local interfaces and routes](#network-monitoring) once or watch for changes using callbacks or coroutines.
 
 See the [base vs. Boost.Asio performance report](docs/boost-asio-comparison.md) for tasks, timers and TCP/UDP on Sunxi Linux, x86-64 Linux, Sunxi Android, macOS and Windows. It separates GCC and Clang on Linux and compares chained and FIFO resumption for coroutine workloads.
 
@@ -92,6 +94,79 @@ Each resolver owns one worker thread and a bounded queue (64 undelivered request
 `Cancel(id)` cancels only that undelivered request. `Close()` rejects new requests and cancels outstanding ones; wait for `WaitClosed()` before destroying the resolver or stopping its Executor. In coroutines, put `co_await resolver->async_close()` in `base::coro::try_(...).finally(...)`. System `getaddrinfo` cannot be interrupted portably: cancellation and close wait for any running lookup to return, so they have no hard timeout. The callback interface also works with `BASE_ENABLE_COROUTINES=OFF`.
 
 The [complete DNS example](examples/dns_example.cc) includes creation, error handling and close/drain in both styles. With examples enabled, run `base_dns_callback_example [host]` or `base_dns_coroutine_example [host]` (append `.exe` on Windows); the default host is `localhost` and the port is 443.
+
+## Secure random bytes
+
+[`FillSecureRandom()`](random.h) fills a writable `std::span<std::byte>` from the operating system's secure random source. You can call it on any thread without an `Executor`. An empty buffer succeeds. If the call fails, discard the entire buffer because it may be only partially filled.
+
+```cpp
+#include <array>
+#include <cstddef>
+
+#include "base/random.h"
+#include "base/statusor.h"
+
+base::StatusOr<std::array<std::byte, 16>> MakeNonce() {
+  std::array<std::byte, 16> nonce;
+  auto status = base::FillSecureRandom(nonce);
+  if (!status.ok()) {
+    return status;
+  }
+  return nonce;
+}
+```
+
+## Network monitoring
+
+Call `base::GetNetworkSnapshot()` for a synchronous snapshot of local interfaces, IP addresses and routes. Check `ipv4_routes_available` and `ipv6_routes_available` before interpreting an empty route list. The call does not probe internet connectivity.
+
+Use [`NetworkMonitor`](network/network_monitor.h) to watch for changes. `Start()` delivers the first snapshot before it returns. The monitor polls every two seconds by default and reports changes, read errors and recovery. Set `NetworkMonitorOptions::poll_interval` to adjust the interval. Changes between samples can be missed.
+
+This example prints the initial interface count and subsequent updates. Press Enter to stop. The main thread waits for input while `Invoke()` runs setup and destruction on the Executor thread.
+
+```cpp
+#include <iostream>
+#include <memory>
+#include <utility>
+
+#include "base/executor.h"
+#include "base/network/network_monitor.h"
+
+int main() {
+  base::Executor executor;
+  std::unique_ptr<base::NetworkMonitor> monitor;
+  executor.Start();
+  auto status = executor.Invoke([&]() -> base::Status {
+    auto opened = base::NetworkMonitor::Open(executor);
+    if (!opened.ok()) {
+      return opened.status();
+    }
+    monitor = std::move(*opened);
+    return monitor->Start([](base::StatusOr<base::NetworkSnapshot> sample) {
+      if (!sample.ok()) {
+        std::cerr << sample.status() << '\n';
+        return;
+      }
+      std::cout << "Generation " << sample->generation << ", "
+                << sample->interfaces.size() << " interfaces\n";
+    });
+  });
+
+  if (status.ok()) {
+    std::cin.get();
+  } else {
+    std::cerr << status << '\n';
+  }
+  executor.Invoke([&] { monitor.reset(); });
+  executor.Stop();
+  executor.Join();
+  return status.ok() ? 0 : 1;
+}
+```
+
+`monitor->snapshot()` reads the cached snapshot. `Close()` stops polling, and `WaitClosed(callback)` reports completion after any active callback returns. Destruction calls `Close()` automatically.
+
+With `BASE_ENABLE_COROUTINES=ON`, you can use `co_await monitor->async_wait_change()` instead of `Start()`. The first wait starts polling and returns the initial snapshot. Only one wait may be pending, and the monitor retains only the latest result between waits. Use `co_await monitor->async_close()` before destroying the monitor.
 
 ## Build and run
 

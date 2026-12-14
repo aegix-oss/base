@@ -13,6 +13,8 @@
 - 通过 `PostTask()` 或 `PostDelayedTask()` 投递任务，分别返回 `ScopedTask` 或 `ScopedDelayedTask`。`PostTask` 使用即时队列；`PostDelayedTask` 始终使用调度节点，零和负延迟转换为 500 微秒，正延迟保持原值。句柄析构时取消待执行任务，需要取消时在事件循环线程持有句柄，希望任务独立执行时调用 `Detach()`。定时器仍通过 `CreateTimer()` 创建，使用独立、可重复设置的 `Timer` 对象。
 - 通过 `CreateTimer()` 创建可复用的单次定时器。使用事件循环的单调时钟设置绝对截止时间，之后可取消或重新设定。
 - 使用 `ByteReader` 和 `ByteWriter` 读写二进制数据，包括 QUIC 变长整数；使用 `BufferPool` 复用缓冲区。
+- 使用操作系统提供的随机源生成[安全随机字节](#安全随机字节)。
+- [查询本机网卡和路由](#网络监控)，或通过回调和协程持续观察网络变化。
 
 查看 [base 与 Boost.Asio 性能对比报告](docs/boost-asio-comparison.zh-CN.md)，了解 Sunxi Linux、x86-64 Linux、Sunxi Android、macOS 和 Windows 上的任务、定时器与 TCP/UDP 表现。Linux 分列 GCC 和 Clang，协程用例还比较链式与 FIFO 恢复。
 
@@ -92,6 +94,81 @@ Socket 的创建与操作在所属 Executor 线程完成，跨线程时通过 `P
 `Cancel(id)` 仅取消该尚未交付的请求。`Close()` 拒绝新查询并取消在途请求，必须等待 `WaitClosed()` 后才能销毁解析器或停止其 Executor；协程中应在 `base::coro::try_(...).finally(...)` 内 `co_await resolver->async_close()`。系统 `getaddrinfo` 无法被可移植地中断，因此取消和关闭需要等待正在执行的查询返回，不提供硬性超时保证。关闭 `BASE_ENABLE_COROUTINES` 后，非协程接口仍可使用。
 
 [完整 DNS 示例](examples/dns_example.cc) 包含两种方式的创建、查询、错误处理与关闭流程。启用示例后，可运行 `base_dns_callback_example [host]` 或 `base_dns_coroutine_example [host]`（Windows 添加 `.exe`）；默认解析 `localhost`，端口为 443。
+
+## 安全随机字节
+
+[`FillSecureRandom()`](random.h) 使用操作系统的安全随机源填充可写的 `std::span<std::byte>`。可以在任意线程调用，无需创建 `Executor`。空缓冲区直接返回成功。调用失败时可能只写入了部分字节，应丢弃整个缓冲区。
+
+下面的函数生成一个 16 字节的随机数，只有填充成功后才会返回结果。
+
+```cpp
+#include <array>
+#include <cstddef>
+
+#include "base/random.h"
+#include "base/statusor.h"
+
+base::StatusOr<std::array<std::byte, 16>> MakeNonce() {
+  std::array<std::byte, 16> nonce;
+  auto status = base::FillSecureRandom(nonce);
+  if (!status.ok()) {
+    return status;
+  }
+  return nonce;
+}
+```
+
+## 网络监控
+
+调用 `base::GetNetworkSnapshot()` 可同步获取本机网卡、IP 地址和路由。路由列表为空时，先检查 `ipv4_routes_available` 和 `ipv6_routes_available`，确认系统是否允许读取对应的路由表。该调用不探测互联网连通性。
+
+需要持续观察变化时，使用 [`NetworkMonitor`](network/network_monitor.h)。`Start()` 成功返回前会同步交付首份快照。此后默认每两秒采样一次，网络变化、读取失败和恢复时都会通知。可通过 `NetworkMonitorOptions::poll_interval` 调整间隔。两次采样之间的短暂变化可能遗漏。
+
+下面的程序打印初始网卡数量和后续更新，按回车键停止。主线程等待输入，`Invoke()` 将监控器的创建、启动和销毁安排在 Executor 线程执行。
+
+```cpp
+#include <iostream>
+#include <memory>
+#include <utility>
+
+#include "base/executor.h"
+#include "base/network/network_monitor.h"
+
+int main() {
+  base::Executor executor;
+  std::unique_ptr<base::NetworkMonitor> monitor;
+  executor.Start();
+  auto status = executor.Invoke([&]() -> base::Status {
+    auto opened = base::NetworkMonitor::Open(executor);
+    if (!opened.ok()) {
+      return opened.status();
+    }
+    monitor = std::move(*opened);
+    return monitor->Start([](base::StatusOr<base::NetworkSnapshot> sample) {
+      if (!sample.ok()) {
+        std::cerr << sample.status() << '\n';
+        return;
+      }
+      std::cout << "Generation " << sample->generation << ", "
+                << sample->interfaces.size() << " interfaces\n";
+    });
+  });
+
+  if (status.ok()) {
+    std::cin.get();
+  } else {
+    std::cerr << status << '\n';
+  }
+  executor.Invoke([&] { monitor.reset(); });
+  executor.Stop();
+  executor.Join();
+  return status.ok() ? 0 : 1;
+}
+```
+
+`monitor->snapshot()` 读取缓存的快照。`Close()` 停止采样，`WaitClosed(callback)` 在当前回调退出后通知关闭完成。销毁监控器时会自动调用 `Close()`。
+
+启用 `BASE_ENABLE_COROUTINES=ON` 时，也可以直接使用 `co_await monitor->async_wait_change()`，无需调用 `Start()`。首次等待启动采样并返回初始快照。同一时刻只允许一个等待者，两次等待之间仅保留最新结果。销毁监控器前调用 `co_await monitor->async_close()` 等待关闭完成。
 
 ## 编译与运行
 

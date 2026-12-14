@@ -20,6 +20,8 @@ foreach(name IN ITEMS
     flat_hash_map_api
     logging
     move_only_callback
+    random
+    network_monitor
     status
     event_loop
     event_loop_lifecycle
@@ -68,6 +70,7 @@ if(BASE_ENABLE_COROUTINES)
   endforeach()
   add_base_test(base_coroutine coroutine 30)
   add_base_test(base_coroutine_timer coroutine_timer 30)
+  add_base_test(base_coroutine_network_monitor coroutine_network_monitor 30)
   add_base_test(base_coroutine_finally coroutine_finally 30)
 endif()
 add_base_test(base_flat_hash_map_portable flat_hash_map 30)

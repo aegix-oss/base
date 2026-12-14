@@ -66,6 +66,9 @@ add_library(base STATIC
   scheduled_task.cc
   logging.cc
   status.cc
+  random.cc
+  network/network_monitor.cc
+  network/network_snapshot.cc
   network/dns_resolver.cc
   network/socket.cc
   network/socket_address.cc
@@ -87,6 +90,7 @@ add_library(base::base ALIAS base)
 if(BASE_ENABLE_COROUTINES)
   target_sources(base PRIVATE
     coroutine/dns_awaiter.cc
+    coroutine/network_monitor_awaiter.cc
     coroutine/spawn_scope.cc
     coroutine/this_coro.cc
     coroutine/timer_awaiter.cc
@@ -140,6 +144,8 @@ if(WIN32)
     PUBLIC
       ws2_32
       mswsock
+      bcrypt
+      iphlpapi
   )
 elseif(APPLE)
   target_sources(base
