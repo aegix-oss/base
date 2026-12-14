@@ -1,0 +1,228 @@
+--- a/corral/detail/Promise.h
++++ b/corral/detail/Promise.h
+@@ -43,4 +43,7 @@
+ 
+ class BasePromise;
++template <class> class TaskAwaiter;
++template <class T> inline constexpr bool nativeTaskAwaiter = false;
++template <class T> inline constexpr bool nativeTaskAwaiter<TaskAwaiter<T>> = true;
+ template <class T> class Promise;
+ class YieldsLikeAwaitTag {};
+@@ -217,4 +220,5 @@
+     /// Replaces the parent of an already started task.
+     void reparent(BaseTaskParent* parent, Handle caller) {
++        inlineCaller_ = nullptr;
+         parent_ = parent;
+         linkTo(caller);
+@@ -263,4 +267,12 @@
+     }
+ 
++    template <class> friend class ReturnValueMixin;
++    // Only set by a native TaskAwaiter while running its first step.
++    // Reparenting or suspension restores the general parent protocol.
++    BasePromise* inlineCaller_ = nullptr;
++    static void inlineWaiting(CoroutineFrame* f) {
++        static_cast<BasePromise*>(f)->doResume();
++    }
++
+     void doNothing() {
+         CORRAL_TRACE("pr %p already scheduled, skipping", this);
+@@ -294,4 +306,8 @@
+ 
+         if (executor_->offerResume(*this)) return;
++        enqueueResume();
++    }
++
++    CORRAL_NOINLINE void enqueueResume() {
+         executor_->runSoon([h = realHandle()]() noexcept {
+             resumeOne(h);
+@@ -328,4 +344,5 @@
+     /// awaiter.
+     template <class Awaiter> Handle hookAwaitSuspend(Awaiter& awaiter) {
++        inlineCaller_ = nullptr;
+         bool cancelRequested = (cancelState_ == CancelState::Requested);
+         CORRAL_TRACE("pr %p suspended%s on...", this,
+@@ -416,6 +433,26 @@
+       public:
+         template <class Promise>
+-        Handle await_suspend(CoroutineHandle<Promise> h) noexcept {
+-            return h.promise().hookFinalSuspend();
++        void await_suspend(CoroutineHandle<Promise> h) noexcept {
++            auto& pr = h.promise();
++            if (BasePromise* caller = pr.inlineCaller_) [[likely]] {
++                using Parent = TaskAwaiter<typename Promise::ResultType>;
++                auto* parent = static_cast<Parent*>(pr.parent_);
++                CORRAL_ASSERT(parent->continuation_ == caller->proxyHandle());
++                auto* ex = pr.executor_;
++                auto* pol = ex->policy_;
++                // A cancellation replaces inlineWaiting. Let the original
++                // continuation process it, or queue behind any earlier work.
++                if (caller->CoroutineFrame::resumeFn == &inlineWaiting &&
++                    pol->accepting_ && !pol->next_ &&
++                    ex->ready_ == &ex->buffer_ && ex->buffer_.empty()) [[likely]] {
++                    pr.parent_ = nullptr;
++                    parent->promise_ = nullptr;
++                    caller->state_ = State::Running;
++                    pol->inChild_ = false;
++                    caller->onResume<&BasePromise::doNothing>();
++                    return;
++                }
++            }
++            pr.hookFinalSuspend().resume();
+         }
+     };
+@@ -444,4 +481,54 @@
+         }
+ 
++#if !defined(CORRAL_AWAITABLE_STATE_DEBUG)
++        __attribute__((always_inline)) bool await_suspend(Handle)
++            requires(nativeTaskAwaiter<AwaiterType>)
++        {
++            BasePromise* self = promise_;
++            auto* ex = self->executor_;
++            auto* policy = ex->policy_;
++            if (!policy || !policy->accepting_ || policy->next_ ||
++                policy->inChild_ || ex->ready_ != &ex->buffer_ ||
++                !ex->buffer_.empty() || ex->active_ != self->proxyHandle() ||
++                self->cancelState_ == CancelState::Requested) [[unlikely]] {
++                suspendSlow().resume();
++                return true;
++            }
++            // The enclosing actor's return address is not the suspension
++            // site. Record the current instruction for async stack traces.
++#if defined(__x86_64__)
++            __asm__ volatile("lea{q 0(%%rip), %0| %0, [rip]}" : "=r"(self->pc));
++#else
++            __asm__ volatile("adr %0, ." : "=r"(self->pc));
++#endif
++            self->awaiter_ = TypeErasedAwaiter(awaiter_);
++            self->CoroutineFrame::resumeFn = &inlineWaiting;
++            awaiter_.await_set_executor(ex);
++            auto handle = awaiter_.await_suspend(self->proxyHandle());
++            auto* child = static_cast<BasePromise*>(
++                    static_cast<CoroutineFrame*>(handle.address()));
++            auto* live = ex->running_;
++            policy->inChild_ = true;
++            ex->active_ = handle;
++            child->onResume<&BasePromise::doNothing>();
++            child->inlineCaller_ = self;
++            child->state_ = State::Running;
++            child->realHandle().resume();
++            // Never inspect the child again. Only its synchronous final
++            // suspend can clear inChild_ and return control to this parent.
++            if (!*live) return true;
++            ex->active_ = Handle::from_address(self);
++            if (policy->inChild_) [[unlikely]] {
++                policy->inChild_ = false;
++                return true;
++            }
++            return false;
++        }
++#endif
++        CORRAL_NOINLINE Handle suspendSlow() {
++            promise_->pc = reinterpret_cast<uintptr_t>(CORRAL_RETURN_ADDRESS());
++            return promise_->hookAwaitSuspend(awaiter_);
++        }
++
+         CORRAL_NOINLINE auto await_suspend(Handle) {
+             promise_->pc = reinterpret_cast<uintptr_t>(CORRAL_RETURN_ADDRESS());
+@@ -482,4 +569,12 @@
+   public:
+     void return_value(T value) {
++        if constexpr (std::is_scalar_v<T>) {
++            auto* pr = static_cast<Promise<T>*>(this);
++            if (pr->inlineCaller_) {
++                auto* p = static_cast<TaskAwaiter<T>*>(pr->parent());
++                p->result_.storeValue(value);
++                return;
++            }
++        }
+         static_cast<Promise<T>*>(this)->parent()->storeValue(
+                 std::forward<T>(value));
+@@ -491,4 +586,5 @@
+ class Promise : public BasePromise, public ReturnValueMixin<T> {
+   public:
++    using ResultType = T;
+     void unhandled_exception() { parent()->storeException(); }
+ 
+--- a/corral/detail/TaskAwaiter.h
++++ b/corral/detail/TaskAwaiter.h
+@@ -204,4 +204,38 @@
+ 
+ 
++// A TaskAwaiter receives exactly one result. Scalar results need
++// no destruction. Only construct and destroy an exception on failure.
++template <class T> class ScalarTaskResult {
++    enum State : unsigned char { Empty, Value, Exception, Cancelled };
++    union { T value_; exception_ptr error_; };
++    State state_ = Empty;
++
++  public:
++    ScalarTaskResult() noexcept {}
++    ScalarTaskResult(const ScalarTaskResult&) = delete;
++    ScalarTaskResult& operator=(const ScalarTaskResult&) = delete;
++    ~ScalarTaskResult() {
++        if (state_ == Exception) error_.~exception_ptr();
++    }
++    void storeValue(T value) noexcept {
++        value_ = value;
++        state_ = Value;
++    }
++    void storeException() {
++        new (&error_) exception_ptr(current_exception());
++        state_ = Exception;
++    }
++    void markCancelled() noexcept { state_ = Cancelled; }
++    bool completed() const noexcept { return state_ != Empty; }
++    bool wasCancelled() const noexcept { return state_ == Cancelled; }
++    T value() && {
++        if (state_ != Value) {
++            CORRAL_ASSERT(state_ == Exception);
++            rethrow_exception(error_);
++        }
++        return value_;
++    }
++};
++
+ /// An awaiter returned by `Task::operator co_await()`.
+ /// co_await'ing on it runs the task, suspending the parent until it
+@@ -265,4 +299,6 @@
+ 
+   private:
++    template <class> friend class ReturnValueMixin;
++    friend class BasePromise;
+     // TaskParent implementation
+     void storeValue(InhabitedType<T> t) override {
+@@ -281,5 +317,6 @@
+   private:
+     Promise<T>* promise_;
+-    Result<T> result_;
++    std::conditional_t<std::is_scalar_v<T> && !std::is_const_v<T> &&
++                       !std::is_volatile_v<T>, ScalarTaskResult<T>, Result<T>> result_;
+     Handle continuation_;
+ };
+--- a/corral/Executor.h
++++ b/corral/Executor.h
+@@ -316,6 +316,22 @@
+         if (ready_ == &buffer_ && !buffer_.empty()) ++policy_->queued_;
+ #endif
++#if defined(__ANDROID__)
++        if (ready_ != &buffer_ || !buffer_.empty()) return false;
++        auto* active = current();
++        if (active == this) return policy_->offer(p);
++        // A completion delivered from the event loop can start an idle
++        // executor without first enqueuing a single generic callback.
++        if (active || running_ || scheduled_ || policy_->retiring_ ||
++            policy_->pending()) return false;
++        policy_->next_ = &p;
++#ifndef NDEBUG
++        ++policy_->accepted_;
++#endif
++        runOnce();
++        return true;
++#else
+         return ready_ == &buffer_ && buffer_.empty() && current() == this &&
+                policy_->offer(p);
++#endif
+     }
+ 

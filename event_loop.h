@@ -306,6 +306,7 @@ class EventLoop {
 
  private:
   friend class Executor;
+  friend class coro::Yield;
 
   // Executor can discard its ordinary submissions while the same EventLoop
   // continues to service coroutine cancellation/I/O completion callbacks.

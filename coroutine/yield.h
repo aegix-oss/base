@@ -33,7 +33,8 @@ class Yield {
   void await_suspend(corral::Handle continuation) {
     BASE_DCHECK(loop_.IsOnLoopThread());
     // Use the EventLoop turn boundary, not corral's immediately drained queue.
-    task_ = loop_.PostTask([continuation] { continuation.resume(); });
+    task_ =
+        loop_.processor_.PostYield([continuation] { continuation.resume(); });
     if (!task_) {
       throw std::logic_error("EventLoop rejected yield");
     }

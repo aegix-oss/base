@@ -21,6 +21,9 @@
 #include "base/timer_scheduler.h"
 
 namespace base {
+namespace coro {
+class Yield;
+}
 // Scheduling policy independent of epoll/IOCP/kqueue and protocol kernels.
 // PostTask and PostDelayedTask may be called by producers; container
 // draining, heap operations and callback execution belong to the owner. Callers
@@ -82,7 +85,7 @@ class TaskProcessor {
     return task;
   }
 
-  // Shared publication path for public PostTask, Yield and Executor.
+  // Shared publication path for public PostTask and Executor.
   // Scoped submissions retain cancellation and cross-thread pending queries.
   // Executor uses Scoped=false: it only needs admission, not a temporary
   // handle.
@@ -232,6 +235,20 @@ class TaskProcessor {
   void CheckOwner() const { BASE_DCHECK(IsOwner()); }
 
  private:
+  friend class coro::Yield;
+
+  // Yield always runs on the owner. Use the same queue, ordering and scoped
+  // cancellation as PostTask, without a producer check or wakeup.
+  template <class Callback>
+  ScopedTask PostYield(Callback callback) {
+    static_assert(OnceCallback::CanEmplaceTrivial<Callback>);
+    if (!accepting()) {
+      return {};
+    }
+    return immediate_.SubmitTask<true>(std::move(callback), nullptr, true,
+                                       nullptr, binding_, ingress_);
+  }
+
   uint64_t CollectSubmitted();
 #if BASE_LINUX_ARM32_GCC
   uint64_t BeginTurnWithoutOwnerTasks();

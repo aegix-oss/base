@@ -85,6 +85,10 @@ class ResumePolicy final {
   Drive* const drive_;
   bool accepting_ = false;
   bool retiring_ = false;
+#if defined(__arm__) && defined(__linux__)
+  // Only one direct child may run inside a parent's await_suspend.
+  bool inChild_ = false;
+#endif
 #ifndef NDEBUG
   std::size_t offered_ = 0;
   std::size_t queued_ = 0;
