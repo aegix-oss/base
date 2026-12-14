@@ -14,6 +14,8 @@
 - Schedule a reusable one-shot timer with `CreateTimer()`. Set its absolute deadline using the loop's monotonic clock, then cancel or rearm it as needed.
 - Read and write binary data, including QUIC variable-length integers, with `ByteReader` and `ByteWriter`. Use `BufferPool` for reusable buffer storage.
 
+See the [base vs. Boost.Asio performance report](docs/boost-asio-comparison.md) for task and coroutine costs, timer accuracy, and TCP/UDP results on Windows, Linux, macOS, and Android.
+
 ## Event loop architecture
 
 ![Event loop architecture: Executor, shared scheduling and native backends](docs/images/event-loop-architecture.png)
