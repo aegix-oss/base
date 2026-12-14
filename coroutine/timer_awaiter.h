@@ -12,7 +12,7 @@
 namespace base {
 class Timer;
 struct ScheduledTask;
-class TaskScheduler;
+class TaskProcessor;
 namespace coro {
 namespace detail {
 class TimerContext;
@@ -52,7 +52,7 @@ namespace detail {
 class TimerContext {
  public:
   static std::shared_ptr<TimerContext> Create(
-      TaskScheduler& scheduler);
+      TaskProcessor& processor);
   ~TimerContext();
   const std::shared_ptr<ScheduledTask>& task() const { return task_; }
   void OnSet();
@@ -62,7 +62,7 @@ class TimerContext {
  private:
   friend class ::base::coro::TimerAwaiter;
   enum class Phase { kUnset, kPending, kCompleted };
-  TaskScheduler* scheduler() const;
+  TaskProcessor* processor() const;
   bool Prepare(TimerAwaiter& waiter);
   void Release(TimerAwaiter& waiter, bool cancel);
   void Complete(Status result, bool defer);

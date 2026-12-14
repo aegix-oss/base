@@ -131,6 +131,7 @@ NativeHandle IocpEventLoop::native_handle() const {
   if (!IsBound()) {
     return nullptr;
   }
+  native_io_used_.store(true, std::memory_order_relaxed);
   return port_;
 }
 
@@ -151,6 +152,7 @@ base::Status IocpEventLoop::AssociateHandle(HANDLE handle) {
     return base::FailedPreconditionError(
         "socket already has a readiness watch");
   }
+  native_io_used_.store(true, std::memory_order_relaxed);
   if (CreateIoCompletionPort(handle, port_, 0, 1) != port_) {
     return WindowsError("CreateIoCompletionPort(associate)");
   }
@@ -161,6 +163,7 @@ base::Status IocpEventLoop::AttachCompletionPort(HANDLE port) {
   if (!IsOnLoopThread() || external_port_ || !port || port == port_) {
     return base::FailedPreconditionError("Invalid external completion port");
   }
+  native_io_used_.store(true, std::memory_order_relaxed);
   external_port_ = port;
   return base::OkStatus();
 }
@@ -202,6 +205,7 @@ base::Status IocpEventLoop::Submit(NativeCompletion& completion,
         Warning, 5, "IocpEventLoop::Submit rejected empty completion callback");
     return base::InvalidArgumentError("empty completion");
   }
+  native_io_used_.store(true, std::memory_order_relaxed);
   if (!PostQueuedCompletionStatus(port_, bytes, 0, &completion.overlapped)) {
     return WindowsError("PostQueuedCompletionStatus");
   }
@@ -251,6 +255,7 @@ base::Status IocpEventLoop::Initialize() {
   }
   timer_notification_.loop = this;
   timer_notification_.completion.callback = OnTimer;
+  native_io_used_.store(false, std::memory_order_relaxed);
   return base::OkStatus();
 }
 
@@ -378,6 +383,7 @@ void IocpEventLoop::OnTimer(NativeCompletionEvent* event) {
 base::Status IocpEventLoop::AddSocketWatch(SocketFd fd,
                                            uint64_t id,
                                            SocketEventMask events) {
+  native_io_used_.store(true, std::memory_order_relaxed);
   auto watch = std::make_unique<SocketWatch>();
   watch->completion.callback = OnSocketReady;
   watch->loop = this;

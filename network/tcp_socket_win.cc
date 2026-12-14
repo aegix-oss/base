@@ -156,7 +156,7 @@ TcpSocket::IoResult TcpSocket::FinishConnect() {
 TcpSocket::IoResult TcpSocket::TryAccept() {
   auto& n = *platform_;
   if (completion_loop_) {
-    BASE_CHECK(n.accepted == kInvalidSocketFd && !n.accept.pending);
+    BASE_DCHECK(n.accepted == kInvalidSocketFd && !n.accept.pending);
     n.accepted = WSASocketW(options_.address_family, SOCK_STREAM, IPPROTO_TCP,
                             nullptr, 0, WSA_FLAG_OVERLAPPED);
     if (n.accepted == kInvalidSocketFd) {
@@ -187,7 +187,7 @@ TcpSocket::IoResult TcpSocket::TryAccept() {
 
 TcpSocket::IoResult TcpSocket::TrySend(ConstBuffer bytes) {
   auto& n = *platform_;
-  BASE_CHECK(!n.send.pending);
+  BASE_DCHECK(!n.send.pending);
   n.send_buffer = {
       static_cast<ULONG>(bytes.size()),
       reinterpret_cast<char*>(const_cast<std::byte*>(bytes.data()))};
@@ -207,7 +207,7 @@ TcpSocket::IoResult TcpSocket::TrySend(ConstBuffer bytes) {
 
 TcpSocket::IoResult TcpSocket::TryReceive() {
   auto& n = *platform_;
-  BASE_CHECK(!n.receive.pending);
+  BASE_DCHECK(!n.receive.pending);
   n.receive_buffer = {static_cast<ULONG>(receive_buffer_.size()),
                       reinterpret_cast<char*>(receive_buffer_.data())};
   n.receive_flags = 0;

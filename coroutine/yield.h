@@ -17,7 +17,7 @@
 
 #include "base/check.h"
 #include "base/event_loop.h"
-#include "base/immediate_task.h"
+#include "base/task.h"
 
 namespace base {
 namespace coro {
@@ -46,7 +46,7 @@ class Yield {
 
  private:
   EventLoop& loop_;
-  ScopedImmediateTask task_;
+  ScopedTask task_;
 };
 }  // namespace coro
 }  // namespace base

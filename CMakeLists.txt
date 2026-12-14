@@ -42,8 +42,9 @@ add_library(base STATIC
   check.cc
   event_loop.cc
   executor.cc
-  immediate_task.cc
+  task.cc
   delayed_task.cc
+  delayed_task_scheduler.cc
   scheduled_task.cc
   logging.cc
   status.cc
@@ -51,9 +52,11 @@ add_library(base STATIC
   network/socket.cc
   network/socket_address.cc
   network/tcp_socket.cc
+  task_processor.cc
   task_scheduler.cc
   thread_utils.cc
   timer.cc
+  timer_scheduler.cc
   network/udp_socket.cc
 )
 

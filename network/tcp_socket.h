@@ -4,11 +4,11 @@
 #include <array>
 #include <memory>
 
-#include "base/immediate_task.h"
 #include "base/network/socket.h"
 #include "base/network/socket_queue.h"
 #include "base/network/socket_subscription.h"
 #include "base/network/socket_types.h"
+#include "base/task.h"
 
 namespace base {
 class Executor;
@@ -296,7 +296,7 @@ class TcpSocket final : public Socket {
   bool stopping_receive_ = false;
   bool read_eof_ = false;
   bool pumping_ = false;  // Owner-thread guard beside hot receive flags.
-  ScopedImmediateTask
+  ScopedTask
       pump_task_;  // At most one queued progress task for this transport.
 };
 

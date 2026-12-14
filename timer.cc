@@ -2,7 +2,7 @@
 
 #include <utility>
 
-#include "base/task_scheduler.h"
+#include "base/task_processor.h"
 
 namespace base {
 
@@ -20,13 +20,13 @@ base::Status Timer::SetDeadline(Timestamp deadline) {
   if (!deadline.IsInitialized()) {
     return base::InvalidArgumentError("invalid deadline");
   }
-  auto* scheduler = task_->lifetime->scheduler.load(std::memory_order_acquire);
-  if (!scheduler) {
+  auto* processor = task_->lifetime->processor.load(std::memory_order_acquire);
+  if (!processor) {
     return base::FailedPreconditionError("event loop closed");
   }
   // Existing timers can still be scheduled after StopAcceptingTasks to support
-  // draining; terminal scheduler Close makes this handle unusable.
-  scheduler->SetDeadline(task_, deadline);
+  // draining; terminal processor Close makes this handle unusable.
+  processor->SetDeadline(task_, deadline);
 #if BASE_ENABLE_COROUTINES
   if (wait_context_) {
     wait_context_->OnSet();
@@ -41,17 +41,17 @@ void Timer::Cancel() {
     return;
   }
 #endif
-  if (auto* scheduler =
-          task_->lifetime->scheduler.load(std::memory_order_acquire)) {
-    scheduler->Cancel(*task_);
+  if (auto* processor =
+          task_->lifetime->processor.load(std::memory_order_acquire)) {
+    processor->Cancel(*task_);
   }
 }
 bool Timer::IsSet() const {
-  auto* scheduler = task_->lifetime->scheduler.load(std::memory_order_acquire);
-  if (!scheduler) {
+  auto* processor = task_->lifetime->processor.load(std::memory_order_acquire);
+  if (!processor) {
     return false;
   }
-  scheduler->CheckOwner();
+  processor->CheckOwner();
   return task_->pending.load();
 }
 Timestamp Timer::deadline() const {

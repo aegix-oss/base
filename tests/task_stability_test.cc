@@ -49,7 +49,7 @@ void SnapshotBoundaries() {
 
   // Stop in the first callback cancels both snapshots and new pending work.
   auto stop_loop = NewLoop();
-  std::vector<base::ScopedImmediateTask> tasks;
+  std::vector<base::ScopedTask> tasks;
   base::ScopedDelayedTask delayed_task;
   auto first = stop_loop->PostTask([&] {
     auto pending = stop_loop->PostTask([] { REQUIRE(false); });
@@ -132,7 +132,7 @@ void StopAfterProgress() {
 }
 
 void FullyDueSnapshot() {
-  TestTaskScheduler scheduler(*base::Clock::Get());
+  TestTaskProcessor processor(*base::Clock::Get());
   std::vector<std::shared_ptr<base::ScheduledTask>> tasks;
   std::vector<base::ReadyScheduledTask> ready;
   std::vector<int> actual, expected;
@@ -142,23 +142,23 @@ void FullyDueSnapshot() {
     auto callback = [&, i] {
       actual.push_back(i);
       if (i == 0) {
-        scheduler.Cancel(*tasks[3]);
-        scheduler.SetDeadline(tasks[6], later);
+        processor.Cancel(*tasks[3]);
+        processor.SetDeadline(tasks[6], later);
       }
     };
     auto task =
-        i % 2 ? scheduler.MakeTimer(callback)
-              : scheduler.PostDelay(callback, base::TimeDelta::FromSeconds(1));
-    scheduler.SetDeadline(task, due + base::TimeDelta::FromMicroseconds(i % 3));
+        i % 2 ? processor.MakeTimer(callback)
+              : processor.PostDelayedTask(callback, base::TimeDelta::FromSeconds(1));
+    processor.SetDeadline(task, due + base::TimeDelta::FromMicroseconds(i % 3));
     tasks.push_back(std::move(task));
   }
-  const auto cutoff = scheduler.BeginTurn();
-  auto next = scheduler.PostDelay([&] { actual.push_back(600); },
+  const auto cutoff = processor.BeginTurn();
+  auto next = processor.PostDelayedTask([&] { actual.push_back(600); },
                                   base::TimeDelta::FromSeconds(1));
-  scheduler.SetDeadline(next, due - base::TimeDelta::FromMicroseconds(1));
-  scheduler.TakeReady(due + base::TimeDelta::FromMicroseconds(2), cutoff,
+  processor.SetDeadline(next, due - base::TimeDelta::FromMicroseconds(1));
+  processor.TakeReady(due + base::TimeDelta::FromMicroseconds(2), cutoff,
                       ready);
-  scheduler.RunReady(ready);
+  processor.RunReady(ready);
   for (int group = 0; group < 3; ++group) {
     for (int i = group; i < 600; i += 3) {
       if (i != 3 && i != 6) {
@@ -167,28 +167,29 @@ void FullyDueSnapshot() {
     }
   }
   REQUIRE(actual == expected);
-  const auto next_cutoff = scheduler.BeginTurn();
-  scheduler.TakeReady(due + base::TimeDelta::FromMicroseconds(2), next_cutoff,
+  const auto next_cutoff = processor.BeginTurn();
+  processor.TakeReady(due + base::TimeDelta::FromMicroseconds(2), next_cutoff,
                       ready);
-  scheduler.RunReady(ready);
+  processor.RunReady(ready);
   expected.push_back(600);
   REQUIRE(actual == expected);
-  scheduler.TakeReady(later, next_cutoff, ready);
-  scheduler.RunReady(ready);
+  processor.TakeReady(later, next_cutoff, ready);
+  processor.RunReady(ready);
   expected.push_back(6);
   REQUIRE(actual == expected);
 
-  auto infinite = scheduler.MakeTimer([] { REQUIRE(false); });
-  scheduler.SetDeadline(infinite, base::Timestamp::Infinite());
-  scheduler.TakeReady(base::Timestamp::Infinite(), scheduler.sequence(), ready);
+  auto infinite = processor.MakeTimer([] { REQUIRE(false); });
+  processor.SetDeadline(infinite, base::Timestamp::Infinite());
+  processor.TakeReady(base::Timestamp::Infinite(), processor.sequence(), ready);
   REQUIRE(ready.empty() && infinite->pending.load());
-  scheduler.Cancel(*infinite);
+  processor.Cancel(*infinite);
 }
 
 void OwnerAndProducerOrdering() {
-  TestTaskScheduler scheduler(*base::Clock::Get());
+  TestTaskProcessor processor(*base::Clock::Get());
   std::vector<int> actual, expected;
   std::vector<std::shared_ptr<base::ScheduledTask>> tasks;
+  std::vector<base::ScopedTask> immediate;
   std::vector<base::ReadyScheduledTask> ready;
   const auto deadline =
       base::Clock::Get()->Now() + base::TimeDelta::FromSeconds(10);
@@ -197,13 +198,15 @@ void OwnerAndProducerOrdering() {
     actual.clear();
     expected.clear();
     tasks.clear();
+    immediate.clear();
     const auto post_batch = [&](int batch) {
       for (int i = batch * 100; i < (batch + 1) * 100; ++i) {
-        auto task =
-            scheduler.PostDelay([&, i] { actual.push_back(i); },
-                                delayed ? base::TimeDelta::FromSeconds(10)
-                                        : base::TimeDelta::Zero());
-        tasks.push_back(std::move(task));
+        if (delayed) {
+          tasks.push_back(processor.PostDelayedTask(
+              [&, i] { actual.push_back(i); }, base::TimeDelta::FromSeconds(10)));
+        } else {
+          immediate.push_back(processor.PostTask([&, i] { actual.push_back(i); }));
+        }
         if (i % 7 != 0) {
           expected.push_back(i);
         }
@@ -217,32 +220,34 @@ void OwnerAndProducerOrdering() {
         producer.join();
       }
     }
-    scheduler.BeginTurn();
+    processor.BeginTurn();
     if (delayed) {
       for (auto& task : tasks) {
-        scheduler.SetDeadline(task, deadline);
+        processor.SetDeadline(task, deadline);
       }
     }
-    for (size_t i = 0; i < tasks.size(); i += 7) {
-      scheduler.Cancel(*tasks[i]);
+    for (size_t i = 0; i < 600; i += 7) {
+      if (delayed) processor.Cancel(*tasks[i]);
+      else immediate[i].Cancel();
     }
-    const auto cutoff = scheduler.sequence();
-    auto next_turn = scheduler.PostDelay(
-        [&] { actual.push_back(600); },
-        delayed ? base::TimeDelta::FromSeconds(10) : base::TimeDelta::Zero());
+    const auto cutoff = processor.sequence();
     if (delayed) {
-      scheduler.SetDeadline(next_turn, deadline);
+      auto next_turn = processor.PostDelayedTask(
+          [&] { actual.push_back(600); }, base::TimeDelta::FromSeconds(10));
+      processor.SetDeadline(next_turn, deadline);
+    } else {
+      processor.PostTask([&] { actual.push_back(600); }).Detach();
     }
-    scheduler.RunTasks();
-    scheduler.TakeReady(deadline, cutoff, ready);
-    scheduler.RunReady(ready);
+    processor.RunTasks();
+    processor.TakeReady(deadline, cutoff, ready);
+    processor.RunReady(ready);
     REQUIRE(actual == expected);
-    scheduler.TakeReady(deadline, cutoff, ready);
+    processor.TakeReady(deadline, cutoff, ready);
     REQUIRE(ready.empty());
-    const auto next_cutoff = scheduler.BeginTurn();
-    scheduler.RunTasks();
-    scheduler.TakeReady(deadline, next_cutoff, ready);
-    scheduler.RunReady(ready);
+    const auto next_cutoff = processor.BeginTurn();
+    processor.RunTasks();
+    processor.TakeReady(deadline, next_cutoff, ready);
+    processor.RunReady(ready);
     expected.push_back(600);
     REQUIRE(actual == expected);
   }
@@ -251,82 +256,79 @@ void OwnerAndProducerOrdering() {
   // captures.
   auto resource = std::make_shared<int>(42);
   std::weak_ptr<int> weak = resource;
-  auto owner = scheduler.PostDelay([resource] { REQUIRE(false); },
-                                   base::TimeDelta::Zero());
+  auto owner = processor.PostTask([resource] { REQUIRE(false); });
   std::thread producer([&] {
-    scheduler.PostDelay([resource] { REQUIRE(false); },
-                        base::TimeDelta::Zero());
+    processor.PostTask([resource] { REQUIRE(false); }).Detach();
   });
   producer.join();
   resource.reset();
-  scheduler.Stop();
-  REQUIRE(!owner->pending.load() && weak.expired());
-  REQUIRE(!scheduler.PostDelay([] {}, base::TimeDelta::Zero()));
+  processor.Stop();
+  REQUIRE(!owner.IsPending() && weak.expired());
+  REQUIRE(!processor.PostTask([] {}));
 }
 
 void SubmissionDeadlineHandoff() {
-  TestTaskScheduler scheduler(*base::Clock::Get());
+  TestTaskProcessor processor(*base::Clock::Get());
   std::vector<base::ReadyScheduledTask> ready;
   int ordinary = 0, delayed = 0;
   for (int iteration = 0; iteration < 64; ++iteration) {
-    REQUIRE(scheduler.NextDeadline().IsInfinite());
+    REQUIRE(processor.NextDeadline().IsInfinite());
     std::shared_ptr<base::ScheduledTask> first, later;
     std::thread producer([&] {
-      scheduler.PostDelay([&] { ++ordinary; }, base::TimeDelta::Zero());
-      first = scheduler.PostDelay([&] { ++delayed; },
+      processor.PostTask([&] { ++ordinary; }).Detach();
+      first = processor.PostDelayedTask([&] { ++delayed; },
                                   base::TimeDelta::FromHours(1));
     });
     producer.join();
     // Future producer deadlines also need an immediate handoff to the heap.
-    REQUIRE(scheduler.NextDeadline() == base::Timestamp::Zero());
-    const auto cutoff = scheduler.BeginTurn();
-    REQUIRE(scheduler.NextDeadline() == first->deadline);
+    REQUIRE(processor.NextDeadline() == base::Timestamp::Zero());
+    const auto cutoff = processor.BeginTurn();
+    REQUIRE(processor.NextDeadline() == first->deadline);
 
     std::thread next_producer([&] {
-      scheduler.PostDelay([&] { ++ordinary; }, base::TimeDelta::Zero());
-      later = scheduler.PostDelay([&] { REQUIRE(false); },
+      processor.PostTask([&] { ++ordinary; }).Detach();
+      later = processor.PostDelayedTask([&] { REQUIRE(false); },
                                   base::TimeDelta::FromHours(2));
     });
     next_producer.join();
     // A second publication must stay visible after consuming the first batch.
-    scheduler.RunTasks();
-    scheduler.TakeReady(first->deadline, cutoff, ready);
-    scheduler.RunReady(ready);
+    processor.RunTasks();
+    processor.TakeReady(first->deadline, cutoff, ready);
+    processor.RunReady(ready);
     REQUIRE(ordinary == iteration * 2 + 1 && delayed == iteration + 1);
-    REQUIRE(scheduler.NextDeadline() == base::Timestamp::Zero());
-    scheduler.BeginTurn();
-    scheduler.RunTasks();
+    REQUIRE(processor.NextDeadline() == base::Timestamp::Zero());
+    processor.BeginTurn();
+    processor.RunTasks();
     REQUIRE(ordinary == iteration * 2 + 2);
-    REQUIRE(scheduler.NextDeadline() == later->deadline);
-    scheduler.Cancel(*later);
-    REQUIRE(scheduler.NextDeadline().IsInfinite());
+    REQUIRE(processor.NextDeadline() == later->deadline);
+    processor.Cancel(*later);
+    REQUIRE(processor.NextDeadline().IsInfinite());
   }
   std::thread producer([&] {
-    scheduler.PostDelay([] { REQUIRE(false); }, base::TimeDelta::Zero());
-    scheduler.PostDelay([] { REQUIRE(false); }, base::TimeDelta::FromHours(1));
+    processor.PostTask([] { REQUIRE(false); }).Detach();
+    processor.PostDelayedTask([] { REQUIRE(false); }, base::TimeDelta::FromHours(1));
   });
   producer.join();
-  scheduler.Stop();
-  REQUIRE(scheduler.NextDeadline().IsInfinite());
+  processor.Stop();
+  REQUIRE(processor.NextDeadline().IsInfinite());
 }
 
 void ConcurrentSubmissionOrderWithTimer() {
-  TestTaskScheduler scheduler(*base::Clock::Get());
+  TestTaskProcessor processor(*base::Clock::Get());
   constexpr int per_source = 10000;
   constexpr int total = 3 * per_source;
-  std::vector<std::shared_ptr<base::ScheduledTask>> tasks(total);
+  std::vector<base::ScopedTask> tasks(total);
   std::vector<int> executed;
   executed.reserve(total);
-  auto timer = scheduler.MakeTimer([] { REQUIRE(false); });
-  scheduler.SetDeadline(
+  auto timer = processor.MakeTimer([] { REQUIRE(false); });
+  processor.SetDeadline(
       timer, base::Clock::Get()->Now() + base::TimeDelta::FromHours(1));
   std::array<std::thread, 2> producers;
   for (int source = 0; source < 2; ++source) {
     producers[source] = std::thread([&, source] {
       for (int i = 0; i < per_source; ++i) {
         const int id = source * per_source + i;
-        tasks[id] = scheduler.PostDelay([&, id] { executed.push_back(id); },
-                                        base::TimeDelta::Zero());
+        tasks[id] = processor.PostTask([&, id] { executed.push_back(id); });
       }
     });
   }
@@ -334,11 +336,10 @@ void ConcurrentSubmissionOrderWithTimer() {
   while (executed.size() < total) {
     if (owner_posts < per_source) {
       const int id = 2 * per_source + owner_posts++;
-      tasks[id] = scheduler.PostDelay([&, id] { executed.push_back(id); },
-                                      base::TimeDelta::Zero());
+      tasks[id] = processor.PostTask([&, id] { executed.push_back(id); });
     }
-    scheduler.BeginTurn();
-    if (!scheduler.RunTasks()) {
+    processor.BeginTurn();
+    if (!processor.RunTasks()) {
       std::this_thread::yield();
     }
   }
@@ -348,19 +349,20 @@ void ConcurrentSubmissionOrderWithTimer() {
   // Read returned handles only after joining: a callback may execute before
   // its producer has returned from Post and stored that handle in this table.
   // The persistent timer exercises ingress checks with a nonempty owner heap.
-  uint64_t previous = 0;
+  std::array<int, 3> next{};
   for (int id : executed) {
-    REQUIRE(tasks[id] && tasks[id]->sequence > previous);
-    REQUIRE(!tasks[id]->pending.load());
-    previous = tasks[id]->sequence;
+    const int source = id / per_source;
+    REQUIRE(id % per_source == next[source]++);
+    REQUIRE(tasks[id] && !tasks[id].IsPending());
   }
+  REQUIRE(next == (std::array<int, 3>{per_source, per_source, per_source}));
   REQUIRE(timer->pending.load());
-  scheduler.Cancel(*timer);
-  REQUIRE(scheduler.NextDeadline().IsInfinite());
+  processor.Cancel(*timer);
+  REQUIRE(processor.NextDeadline().IsInfinite());
 }
 
 void EqualDeadlines() {
-  TestTaskScheduler scheduler(*base::Clock::Get());
+  TestTaskProcessor processor(*base::Clock::Get());
   std::vector<int> actual, expected;
   std::vector<std::shared_ptr<base::ScheduledTask>> tasks;
   const auto deadline =
@@ -372,11 +374,11 @@ void EqualDeadlines() {
     if (i % 2 == 0) {
       // Keep the initial deadline distinct: an unchanged SetDeadline preserves
       // its old sequence, unlike the rescheduling order exercised here.
-      task = scheduler.PostDelay([&, i] { actual.push_back(i); },
+      task = processor.PostDelayedTask([&, i] { actual.push_back(i); },
                                  base::TimeDelta::FromHours(1));
     } else {
-      task = scheduler.MakeTimer([&, i] { actual.push_back(i); });
-      scheduler.SetDeadline(task,
+      task = processor.MakeTimer([&, i] { actual.push_back(i); });
+      processor.SetDeadline(task,
                             deadline + base::TimeDelta::FromMicroseconds(1));
     }
     tasks.push_back(std::move(task));
@@ -384,56 +386,56 @@ void EqualDeadlines() {
       expected.push_back(i);
     }
   }
-  scheduler.BeginTurn();
-  scheduler.RunTasks();
+  processor.BeginTurn();
+  processor.RunTasks();
   for (auto& task : tasks) {
     REQUIRE(task->deadline != deadline);
-    scheduler.SetDeadline(task, deadline);
+    processor.SetDeadline(task, deadline);
   }
   for (size_t i = 0; i < tasks.size(); i += 7) {
-    scheduler.Cancel(*tasks[i]);
-    scheduler.Cancel(*tasks[i]);
+    processor.Cancel(*tasks[i]);
+    processor.Cancel(*tasks[i]);
   }
   std::vector<base::ReadyScheduledTask> ready;
-  scheduler.TakeReady(deadline - base::TimeDelta::FromMicroseconds(1),
-                      scheduler.sequence(), ready);
+  processor.TakeReady(deadline - base::TimeDelta::FromMicroseconds(1),
+                      processor.sequence(), ready);
   REQUIRE(ready.empty());
   while (actual.size() < expected.size()) {
-    scheduler.TakeReady(deadline, scheduler.sequence(), ready);
+    processor.TakeReady(deadline, processor.sequence(), ready);
     REQUIRE(!ready.empty());
-    scheduler.RunReady(ready);
+    processor.RunReady(ready);
   }
   REQUIRE(actual == expected);
 
   // Setting an unchanged deadline is a no-op; cancel/rearm gets a new place.
   actual.clear();
-  auto first = scheduler.MakeTimer([&] { actual.push_back(1); });
-  auto second = scheduler.MakeTimer([&] { actual.push_back(2); });
-  scheduler.SetDeadline(first, deadline);
-  scheduler.SetDeadline(second, deadline);
-  scheduler.SetDeadline(first, deadline);
-  scheduler.TakeReady(deadline, scheduler.sequence(), ready);
-  scheduler.RunReady(ready);
+  auto first = processor.MakeTimer([&] { actual.push_back(1); });
+  auto second = processor.MakeTimer([&] { actual.push_back(2); });
+  processor.SetDeadline(first, deadline);
+  processor.SetDeadline(second, deadline);
+  processor.SetDeadline(first, deadline);
+  processor.TakeReady(deadline, processor.sequence(), ready);
+  processor.RunReady(ready);
   REQUIRE(actual == std::vector<int>({1, 2}));
   actual.clear();
-  scheduler.SetDeadline(first, deadline);
-  scheduler.SetDeadline(second, deadline);
-  scheduler.Cancel(*first);
-  scheduler.SetDeadline(first, deadline);
-  scheduler.TakeReady(deadline, scheduler.sequence(), ready);
-  scheduler.RunReady(ready);
+  processor.SetDeadline(first, deadline);
+  processor.SetDeadline(second, deadline);
+  processor.Cancel(*first);
+  processor.SetDeadline(first, deadline);
+  processor.TakeReady(deadline, processor.sequence(), ready);
+  processor.RunReady(ready);
   REQUIRE(actual == std::vector<int>({2, 1}));
 
   // Cancellation after extraction must suppress both kinds in the ready batch.
   actual.clear();
-  auto victim = scheduler.PostDelay([&] { actual.push_back(3); },
+  auto victim = processor.PostDelayedTask([&] { actual.push_back(3); },
                                     base::TimeDelta::FromSeconds(10));
-  scheduler.SetDeadline(victim, deadline);
-  scheduler.SetDeadline(first, deadline);
-  scheduler.TakeReady(deadline, scheduler.sequence(), ready);
-  scheduler.Cancel(*victim);
-  scheduler.Cancel(*first);
-  scheduler.RunReady(ready);
+  processor.SetDeadline(victim, deadline);
+  processor.SetDeadline(first, deadline);
+  processor.TakeReady(deadline, processor.sequence(), ready);
+  processor.Cancel(*victim);
+  processor.Cancel(*first);
+  processor.RunReady(ready);
   REQUIRE(actual.empty());
 }
 
@@ -609,7 +611,41 @@ void TimingSamples() {
 }
 }  // namespace
 
+void NonpositiveDelayNormalization() {
+  TestTaskProcessor processor(*base::Clock::Get());
+  std::vector<base::ReadyScheduledTask> ready;
+  int calls = 0;
+  for (bool producer : {false, true}) {
+    for (auto requested : {base::TimeDelta::Zero(),
+                           base::TimeDelta::FromMicroseconds(-1),
+                           base::TimeDelta::MinusInfinite(),
+                           base::TimeDelta::FromMicroseconds(1)}) {
+      const auto effective = requested <= base::TimeDelta::Zero()
+          ? base::TimeDelta::FromMicroseconds(500) : requested;
+      const auto earliest = base::Clock::Get()->Now() + effective;
+      std::shared_ptr<base::ScheduledTask> task;
+      const auto post = [&] {
+        task = processor.PostDelayedTask([&] { ++calls; }, requested);
+      };
+      if (producer) std::thread(post).join(); else post();
+      REQUIRE(task->deadline >= earliest);
+      REQUIRE(task->deadline <= base::Clock::Get()->Now() + effective);
+      const auto cutoff = processor.BeginTurn();
+      REQUIRE(processor.HasTimers() && !processor.RunTasks());
+      processor.TakeReady(task->deadline - base::TimeDelta::FromMicroseconds(1),
+                          cutoff, ready);
+      REQUIRE(ready.empty());
+      processor.TakeReady(task->deadline, cutoff, ready);
+      REQUIRE(ready.size() == 1);
+      processor.RunReady(ready);
+      REQUIRE(!task->pending.load() && !processor.HasTimers());
+    }
+  }
+  REQUIRE(calls == 8);
+}
+
 int main() {
+  NonpositiveDelayNormalization();
   SnapshotBoundaries();
   TimersDueDuringTaskBatch();
   StopAfterProgress();

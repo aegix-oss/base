@@ -10,7 +10,7 @@
 - Use `network/udp_socket.h` and `network/tcp_socket.h` for callback or coroutine I/O on the owning Executor. TCP supports connect, accept, stream transfer and half-close; UDP supports datagrams and capability-based batching.
 - Drive an EventLoop with `Executor`, either on the calling thread or on a named worker, using asynchronous `Post()` and synchronous `Invoke()`.
 - Use `base::coro` tasks through `Executor::Spawn()`, `WaitFor()`, `WaitUntil()` and `Yield()`. Coroutine support is enabled by default.
-- Schedule immediate work with `PostTask()` returning `ScopedImmediateTask`, or delayed work with `PostDelayedTask()` returning `ScopedDelayedTask`. Both handles cancel pending work when destroyed. Keep them on the loop thread for cancellation, or call `Detach()` to let the task run independently of its handle. Timers remain separate reusable objects created by `CreateTimer()`.
+- Schedule work with `PostTask()`, returning `ScopedTask`, or `PostDelayedTask()`, returning `ScopedDelayedTask`. `PostTask` uses the immediate queue; `PostDelayedTask` always uses scheduled nodes and converts nonpositive delays to 500 microseconds. Positive delays are preserved. The handle cancels pending work when destroyed. Keep it on the loop thread for cancellation, or call `Detach()` to let the task run independently. Timers remain separate reusable objects created by `CreateTimer()`.
 - Schedule a reusable one-shot timer with `CreateTimer()`. Set its absolute deadline using the loop's monotonic clock, then cancel or rearm it as needed.
 - Read and write binary data, including QUIC variable-length integers, with `ByteReader` and `ByteWriter`. Use `BufferPool` for reusable buffer storage.
 
@@ -30,7 +30,7 @@ Socket readiness is merged before delivery. Registration IDs prevent late events
 
 | Facility | API and behavior |
 | --- | --- |
-| Tasks | `PostTask` → `ScopedImmediateTask`; `PostDelayedTask` → `ScopedDelayedTask`; thread-safe submission, scoped cancellation, `Detach` for fire-and-forget work |
+| Tasks | `PostTask` → `ScopedTask`, `PostDelayedTask` → `ScopedDelayedTask`; thread-safe submission, scoped cancellation, `Detach` for fire-and-forget work |
 | Timers | `CreateTimer`, absolute deadlines, cancel/rearm; callback or optional `async_wait` |
 | Socket events | Readable/writable/error notifications, registration, removal, rearming and deferred artificial notifications |
 | Protocol progress | `RegisterExecution` hooks before/after native waiting, with a hint for the next wait deadline |
@@ -44,7 +44,9 @@ Socket readiness is merged before delivery. Registration IDs prevent late events
 | Linux / Android | epoll | Nonblocking readiness I/O |
 | macOS | kqueue | Nonblocking readiness I/O |
 
-See [EventLoop's contract](event_loop.h), [the scheduler](task_scheduler.h) and [Executor usage](#run-with-executor). `EventLoop` itself creates no worker thread; coroutine support can be disabled without removing callback APIs.
+See [EventLoop's contract](event_loop.h), [the scheduler](task_processor.h) and [Executor usage](#run-with-executor). `EventLoop` itself creates no worker thread; coroutine support can be disabled without removing callback APIs.
+
+`TaskProcessor` composes three internal modules: [immediate queues](task_scheduler.h), [one-shot delayed tasks](delayed_task_scheduler.h), and [timer scheduling](timer_scheduler.h). Immediate `Task` entries use separate queues; delayed tasks and timers share a deadline heap to preserve their common ordering. Public APIs retain the concrete `ScopedTask` and `ScopedDelayedTask` handles and their cancellation, ownership, and lifetime contracts.
 
 ## Socket architecture
 
@@ -284,7 +286,7 @@ int main() {
 
 Each Executor runs once, through either `Start()` or `Run(callback)`. It owns an initially unbound EventLoop; the driving thread binds and closes it. `Run` schedules its ordinary or coroutine entry after initialization and blocks until the loop exits. Returning from the entry does not automatically stop the loop. `event_loop()` is available only on the driving thread; use Executor's lifecycle methods to stop the driver.
 
-`Post`, `Invoke` and `Spawn` require a successful `Start()` or an active `Run`. Debug builds diagnose calls before startup and after stopping with `std::logic_error`, and empty callbacks with `std::invalid_argument`; release builds omit these precondition checks and require correct caller usage. There is no pre-start queue. `Post` forwards directly to the EventLoop without an Executor mutex. Cross-thread queue synchronization remains in TaskScheduler.
+`Post`, `Invoke` and `Spawn` require a successful `Start()` or an active `Run`. Debug builds diagnose calls before startup and after stopping with `std::logic_error`, and empty callbacks with `std::invalid_argument`; release builds omit these precondition checks and require correct caller usage. There is no pre-start queue. `Post` forwards directly to the EventLoop without an Executor mutex. Cross-thread queue synchronization remains in TaskProcessor.
 
 `Stop()` rejects new submissions, drains accepted ordinary work, and waits for coroutine roots and their children (including coroutine timers). Ordinary delayed work is not guaranteed to execute. `Shutdown()` rejects new submissions and cancels the nursery after the current EventLoop turn: callbacks already in its snapshot may finish, and Executor work left for later turns is discarded. Necessary EventLoop completions continue until the nursery closes. Cancellation is cooperative; an uncancellable operation can delay exit indefinitely. Neither method interrupts a running callback. `Join()` waits for completion; it does not request stopping and cannot be called from a callback. The destructor requests `Shutdown()` and joins; call `Stop()` then `Join()` explicitly when draining is required.
 

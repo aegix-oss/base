@@ -257,7 +257,7 @@ void TimerHeapModel() {
 
 void StopDuringBatch() {
   auto loop = NewLoop();
-  base::ScopedImmediateTask second;
+  base::ScopedTask second;
   auto first = loop->PostTask([&] {
     loop->StopAcceptingTasks();
     REQUIRE(!second.IsPending());

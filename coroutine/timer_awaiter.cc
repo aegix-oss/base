@@ -3,7 +3,7 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/task_scheduler.h"
+#include "base/task_processor.h"
 
 namespace base {
 namespace coro {
@@ -29,15 +29,15 @@ std::true_type TimerAwaiter::await_cancel(corral::Handle) noexcept {
 namespace detail {
 
 std::shared_ptr<TimerContext> TimerContext::Create(
-    TaskScheduler& scheduler) {
+    TaskProcessor& processor) {
   auto context = std::make_shared<TimerContext>();
   const std::weak_ptr<TimerContext> weak = context;
-  context->task_ = scheduler.MakeTimer([weak] {
+  context->task_ = processor.MakeTimer([weak] {
     if (auto context = weak.lock()) {
       context->Complete(OkStatus(), false);
     }
   });
-  context->notification_ = scheduler.MakeTimer([weak] {
+  context->notification_ = processor.MakeTimer([weak] {
     if (auto context = weak.lock()) {
       // Resumption may queue another notification for this same Timer.
       context->notification_pending_ = false;
@@ -49,19 +49,19 @@ std::shared_ptr<TimerContext> TimerContext::Create(
 
 TimerContext::~TimerContext() {
   BASE_CHECK(!waiter_);
-  if (auto* owner = scheduler()) {
-    owner->Cancel(*task_);
+  if (auto* processor = this->processor()) {
+    processor->Cancel(*task_);
     if (notification_) {
-      owner->Cancel(*notification_);
+      processor->Cancel(*notification_);
     }
   }
 }
 
-TaskScheduler* TimerContext::scheduler() const {
+TaskProcessor* TimerContext::processor() const {
   if (!task_) {
     return nullptr;
   }
-  return task_->lifetime->scheduler.load(std::memory_order_acquire);
+  return task_->lifetime->processor.load(std::memory_order_acquire);
 }
 
 void TimerContext::OnSet() {
@@ -70,8 +70,8 @@ void TimerContext::OnSet() {
 }
 
 void TimerContext::Cancel() {
-  if (auto* owner = scheduler()) {
-    owner->Cancel(*task_);
+  if (auto* processor = this->processor()) {
+    processor->Cancel(*task_);
   }
   if (phase_ == Phase::kPending) {
     Complete(CancelledError("timer cancelled"), true);
@@ -84,12 +84,12 @@ void TimerContext::Close() {
 }
 
 bool TimerContext::Prepare(TimerAwaiter& waiter) {
-  auto* owner = scheduler();
-  if (!owner) {
+  auto* processor = this->processor();
+  if (!processor) {
     waiter.result_ = FailedPreconditionError("event loop destroyed");
     return true;
   }
-  owner->CheckOwner();
+  processor->CheckOwner();
   if (closed_) {
     waiter.result_ = CancelledError("timer destroyed");
     return true;
@@ -115,19 +115,19 @@ bool TimerContext::Prepare(TimerAwaiter& waiter) {
 
 void TimerContext::Release(TimerAwaiter& waiter, bool cancel) {
   BASE_CHECK(waiter_ == &waiter);
-  auto* owner = scheduler();
-  BASE_CHECK(owner);  // The loop must outlive an active coroutine wait.
-  owner->CheckOwner();
+  auto* processor = this->processor();
+  BASE_CHECK(processor);  // The loop must outlive an active coroutine wait.
+  processor->CheckOwner();
   waiter_ = nullptr;
   waiter.registered_ = false;
   waiter.continuation_ = {};
   if (notification_pending_) {
     notification_pending_ = false;
-    owner->Cancel(*notification_);
+    processor->Cancel(*notification_);
   }
   // A completed old wait must not cancel a newly armed timer generation.
   if (cancel && !waiter.completed_) {
-    owner->Cancel(*task_);
+    processor->Cancel(*task_);
     phase_ = Phase::kUnset;
   }
 }
@@ -147,12 +147,12 @@ void TimerContext::Complete(Status result, bool defer) {
   waiter_->completed_ = true;
   phase_ = Phase::kUnset;
   if (defer) {
-    auto* owner = scheduler();
-    BASE_CHECK(owner);
+    auto* processor = this->processor();
+    BASE_CHECK(processor);
     // A past deadline and a fresh sequence defer delivery to a later dispatch
     // phase. Unlike PostTask, an existing reusable node survives admission
     // stop.
-    owner->SetDeadline(notification_, Timestamp::FromMicroseconds(1));
+    processor->SetDeadline(notification_, Timestamp::FromMicroseconds(1));
     notification_pending_ = true;
   } else {
     Resume();
@@ -164,7 +164,7 @@ void TimerContext::Resume() {
     return;
   }
   const auto continuation = std::exchange(waiter_->continuation_, {});
-  // Resumption can destroy both the Timer and awaiter. The scheduler callback
+  // Resumption can destroy both the Timer and awaiter. The processor callback
   // keeps TimerContext alive; never access the waiter after this point.
   if (continuation) {
     continuation.resume();

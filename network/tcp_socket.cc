@@ -87,7 +87,9 @@ Status TcpSocket::Connect(const SocketAddress& peer,
   } else if (result.kind == IoResult::kBlocked) {
     connect_blocked_ = true;
     if (registered_ && !loop_.SupportsEdgeTriggered()) {
-      BASE_CHECK(loop_.RearmSocket(fd_, kSocketEventWritable).ok());
+      [[maybe_unused]] const auto status =
+          loop_.RearmSocket(fd_, kSocketEventWritable);
+      BASE_DCHECK(status.ok());
     }
   }
   return {};
@@ -142,7 +144,9 @@ Status TcpSocket::Accept(AcceptCallback completion) {
   } else if (result.kind == IoResult::kBlocked) {
     accept_blocked_ = true;
     if (registered_ && !loop_.SupportsEdgeTriggered()) {
-      BASE_CHECK(loop_.RearmSocket(fd_, kSocketEventReadable).ok());
+      [[maybe_unused]] const auto status =
+          loop_.RearmSocket(fd_, kSocketEventReadable);
+      BASE_DCHECK(status.ok());
     }
   }
   return {};
@@ -422,7 +426,7 @@ bool TcpSocket::CancelReceive() {
 void TcpSocket::Notify() {
   if (!pump_task_.IsPending()) {
     pump_task_ = loop_.PostTask([this] { Pump(); });
-    BASE_CHECK(pump_task_.IsValid());
+    BASE_DCHECK(pump_task_.IsValid());
   }
 }
 
@@ -457,8 +461,10 @@ void TcpSocket::DriveConnect() {
     if (result.kind == IoResult::kBlocked) {
       connect_blocked_ = true;
       if (registered_ && !loop_.SupportsEdgeTriggered()) {
-      BASE_CHECK(loop_.RearmSocket(fd_, kSocketEventWritable).ok());
-    }
+        [[maybe_unused]] const auto status =
+            loop_.RearmSocket(fd_, kSocketEventWritable);
+        BASE_DCHECK(status.ok());
+      }
     } else {
       ConnectCompleted(result.error);
     }
@@ -479,8 +485,10 @@ void TcpSocket::DriveAccept() {
     } else if (result.kind == IoResult::kBlocked) {
       accept_blocked_ = true;
       if (registered_ && !loop_.SupportsEdgeTriggered()) {
-      BASE_CHECK(loop_.RearmSocket(fd_, kSocketEventReadable).ok());
-    }
+        [[maybe_unused]] const auto status =
+            loop_.RearmSocket(fd_, kSocketEventReadable);
+        BASE_DCHECK(status.ok());
+      }
     }
   }
   if (accept_ready_ && accept_) {
@@ -517,8 +525,10 @@ void TcpSocket::DriveSend() {
     if (result.kind == IoResult::kBlocked) {
       send_blocked_ = true;
       if (registered_ && !loop_.SupportsEdgeTriggered()) {
-      BASE_CHECK(loop_.RearmSocket(fd_, kSocketEventWritable).ok());
-    }
+        [[maybe_unused]] const auto status =
+            loop_.RearmSocket(fd_, kSocketEventWritable);
+        BASE_DCHECK(status.ok());
+      }
       break;
     }
     CompleteSend(result.error, result.bytes);
@@ -571,7 +581,9 @@ bool TcpSocket::PrepareReceive() {
   if (result.kind == IoResult::kBlocked) {
     receive_blocked_ = true;
     if (registered_ && !loop_.SupportsEdgeTriggered()) {
-      BASE_CHECK(loop_.RearmSocket(fd_, kSocketEventReadable).ok());
+      [[maybe_unused]] const auto status =
+          loop_.RearmSocket(fd_, kSocketEventReadable);
+      BASE_DCHECK(status.ok());
     }
     return false;
   }
@@ -654,7 +666,7 @@ void TcpSocket::ReceiveCompleted(int error, size_t bytes) {
 
 void TcpSocket::CompleteSend(int error, size_t bytes) {
   auto& operation = *sends_.front();
-  BASE_CHECK(bytes <= operation.buffer.size() - operation.result.bytes);
+  BASE_DCHECK(bytes <= operation.buffer.size() - operation.result.bytes);
   operation.result.bytes += bytes;
   operation.result.native_error = error;
   operation.result.status = SocketError(error, "TCP send");
@@ -677,7 +689,9 @@ void TcpSocket::DispatchSends() {
     operation->cancelled = false;
     spare_sends_.Recycle(std::move(operation));
     completion(std::move(result));
-    if (last) break;
+    if (last) {
+      break;
+    }
   }
 }
 

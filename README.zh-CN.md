@@ -10,7 +10,7 @@
 - 通过 `network/udp_socket.h`、`network/tcp_socket.h` 在所属 Executor 上使用回调或协程收发。TCP 支持连接、接受连接、字节流及半关闭；UDP 支持报文及按系统能力选择的批量操作。
 - 通过 `Executor` 在当前线程或指定名称的工作线程上驱动 EventLoop，支持异步 `Post()` 和同步 `Invoke()`。
 - 默认启用协程支持，通过 `base::coro` 使用任务与组合操作，提供 `Executor::Spawn()`、`WaitFor()`、`WaitUntil()` 和 `Yield()`，支持协作式取消。
-- 通过 `PostTask()` 投递即时任务，返回 `ScopedImmediateTask`；通过 `PostDelayedTask()` 投递延迟任务，返回 `ScopedDelayedTask`。两种句柄析构时都会取消待执行任务。需要取消时，在事件循环线程持有句柄；希望任务独立执行时，调用 `Detach()`。定时器仍通过 `CreateTimer()` 创建，使用独立、可重复设置的 `Timer` 对象。
+- 通过 `PostTask()` 或 `PostDelayedTask()` 投递任务，分别返回 `ScopedTask` 或 `ScopedDelayedTask`。`PostTask` 使用即时队列；`PostDelayedTask` 始终使用调度节点，零和负延迟转换为 500 微秒，正延迟保持原值。句柄析构时取消待执行任务，需要取消时在事件循环线程持有句柄，希望任务独立执行时调用 `Detach()`。定时器仍通过 `CreateTimer()` 创建，使用独立、可重复设置的 `Timer` 对象。
 - 通过 `CreateTimer()` 创建可复用的单次定时器。使用事件循环的单调时钟设置绝对截止时间，之后可取消或重新设定。
 - 使用 `ByteReader` 和 `ByteWriter` 读写二进制数据，包括 QUIC 变长整数；使用 `BufferPool` 复用缓冲区。
 
@@ -30,7 +30,7 @@ Socket 就绪事件合并后再交付；注册 ID 防止迟到事件误投给复
 
 | 功能 | 接口与行为 |
 | --- | --- |
-| 任务 | `PostTask` → `ScopedImmediateTask`；`PostDelayedTask` → `ScopedDelayedTask`；线程安全投递，支持作用域取消和 `Detach` 后独立执行 |
+| 任务 | `PostTask` → `ScopedTask`，`PostDelayedTask` → `ScopedDelayedTask`；线程安全投递，支持作用域取消和 `Detach` 后独立执行 |
 | 定时器 | `CreateTimer`、绝对截止时间、取消与重新设定；支持回调及可选的 `async_wait` |
 | Socket 事件 | 可读、可写、错误通知；注册、移除、重新激活及延后交付的人工通知 |
 | 协议推进 | `RegisterExecution` 在原生等待前后执行 hook，并提供下一次等待的截止时间提示 |
@@ -44,7 +44,9 @@ Socket 就绪事件合并后再交付；注册 ID 防止迟到事件误投给复
 | Linux / Android | epoll | 非阻塞就绪 I/O |
 | macOS | kqueue | 非阻塞就绪 I/O |
 
-接口约定见 [EventLoop](event_loop.h)、[任务调度器](task_scheduler.h) 和 [Executor 用法](#使用-executor-驱动事件循环)。`EventLoop` 自身不创建工作线程；关闭协程编译选项后，回调 API 仍可使用。
+接口约定见 [EventLoop](event_loop.h)、[任务调度器](task_processor.h) 和 [Executor 用法](#使用-executor-驱动事件循环)。`EventLoop` 自身不创建工作线程；关闭协程编译选项后，回调 API 仍可使用。
+
+`TaskProcessor` 组合三个内部模块：[即时任务队列](task_scheduler.h)、[一次性延迟任务](delayed_task_scheduler.h)和[定时器调度](timer_scheduler.h)。即时 `Task` 独立排队；延迟任务与 Timer 共用截止时间堆，保持统一排序。公开 API 仍分别返回 `ScopedTask` 和 `ScopedDelayedTask`，模块拆分不改变取消、线程归属和生命周期约定。
 
 ## Socket 架构
 
@@ -286,7 +288,7 @@ int main() {
 
 每个 Executor 只能通过 `Start()` 或 `Run(callback)` 启动一次。它持有未绑定的 EventLoop，由实际运行线程绑定和关闭。`Run` 在初始化完成后，由事件循环执行普通或协程入口，并持续驱动直到退出；入口返回不会自动停止循环。`event_loop()` 只能在所属线程访问，退出驱动循环应使用 Executor 的生命周期接口。
 
-`Post`、`Invoke` 和 `Spawn` 要求 `Start()` 已成功，或处于 `Run` 运行期间。Debug 构建中，启动前及停止后的调用抛出 `std::logic_error`，空回调抛出 `std::invalid_argument`；Release 构建省略这些前置条件检查，由调用方保证正确使用。不再提供启动前暂存队列。`Post` 直接转发到 EventLoop，不获取 Executor 的锁；跨线程队列同步仍由 TaskScheduler 负责。
+`Post`、`Invoke` 和 `Spawn` 要求 `Start()` 已成功，或处于 `Run` 运行期间。Debug 构建中，启动前及停止后的调用抛出 `std::logic_error`，空回调抛出 `std::invalid_argument`；Release 构建省略这些前置条件检查，由调用方保证正确使用。不再提供启动前暂存队列。`Post` 直接转发到 EventLoop，不获取 Executor 的锁；跨线程队列同步仍由 TaskProcessor 负责。
 
 `Stop()` 立即关闭投递，排空已接收的普通任务，并等待协程根任务及其子任务结束；协程等待的定时器也会等待，普通延迟任务则不保证执行。`Shutdown()` 关闭投递，在当前一轮 EventLoop 完成后取消协程；已进入本轮快照的回调仍可能执行，后续轮次的 Executor 普通任务会取消。必要的 EventLoop 完成通知继续处理，直到 Nursery 关闭。取消是协作式的，不支持取消的等待可能延迟退出。两者都不会中断正在执行的回调。`Join()` 只等待结束，不请求退出，也不能在回调中调用。析构执行 `Shutdown()` 并等待退出；需要排空时，应显式调用 `Stop()` 再 `Join()`。
 

@@ -48,7 +48,7 @@ struct SocketCompletion {
   static void Dispatch(NativeCompletionEvent* event) {
     auto* operation = reinterpret_cast<SocketCompletion*>(event->lpOverlapped);
     auto& owner = *operation->context;
-    BASE_CHECK(operation->pending);
+    BASE_DCHECK(operation->pending);
     operation->pending = false;
     ++owner.dispatching;
     try {

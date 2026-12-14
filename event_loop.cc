@@ -14,7 +14,7 @@
 #else
 #include "base/epoll_event_loop.h"
 #endif
-#include "base/task_scheduler.h"
+#include "base/task_processor.h"
 
 namespace base {
 namespace {
@@ -33,7 +33,7 @@ bool ValidSocketEvents(SocketEventMask events) {
 }
 }  // namespace
 
-EventLoop::EventLoop(const Clock& clock) : clock_(clock), scheduler_(clock) {}
+EventLoop::EventLoop(const Clock& clock) : clock_(clock), processor_(clock) {}
 
 EventLoop::~EventLoop() {
   CheckClosed();
@@ -53,7 +53,7 @@ Status EventLoop::Bind() {
     return FailedPreconditionError("EventLoop can only be bound once");
   }
   try {
-    scheduler_.Bind();
+    processor_.Bind();
     auto status = Initialize();
     if (status.ok()) {
       state_.store(State::kBound, std::memory_order_release);
@@ -62,7 +62,7 @@ Status EventLoop::Bind() {
     (void)Close();
     return status;
   } catch (...) {
-    if (scheduler_.IsOwner()) {
+    if (processor_.IsOwner()) {
       (void)Close();
     } else {
       state_.store(State::kClosed, std::memory_order_release);
@@ -83,11 +83,11 @@ Status EventLoop::Close() {
     }
     return FailedPreconditionError("EventLoop binding is in progress");
   }
-  if (!scheduler_.IsOwner() || running_ || state == State::kClosing) {
+  if (!processor_.IsOwner() || running_ || state == State::kClosing) {
     return FailedPreconditionError("EventLoop Close requires an idle owner");
   }
   state_.store(State::kClosing, std::memory_order_release);
-  scheduler_.Close();
+  processor_.Close();
   ready_.clear();
   // Capture destructors may unregister other hooks or socket watches. Inactive
   // snapshots keep hook storage alive while such reentrant cleanup executes.
@@ -138,13 +138,13 @@ Status EventLoop::ValidateTimer(bool empty) {
   if (!IsBound()) {
     return FailedPreconditionError("EventLoop is not bound");
   }
-  scheduler_.CheckOwner();
+  processor_.CheckOwner();
   if (empty) {
     BASE_LOG_EVERY_N_SEC(Warning, 5,
                          "EventLoop::CreateTimer rejected an empty callback");
     return base::InvalidArgumentError("empty timer callback");
   }
-  if (!scheduler_.accepting()) {
+  if (!processor_.accepting()) {
     LOGD("EventLoop::CreateTimer rejected: loop stopped");
     return base::FailedPreconditionError("loop stopped");
   }
@@ -158,7 +158,7 @@ StatusOr<std::unique_ptr<Timer>> EventLoop::CreateTimer() {
     return status;
   }
   return std::unique_ptr<Timer>(
-      new Timer(coro::detail::TimerContext::Create(scheduler_)));
+      new Timer(coro::detail::TimerContext::Create(processor_)));
 }
 #endif
 
@@ -166,13 +166,13 @@ Status EventLoop::ValidateExecution(bool empty) {
   if (!IsBound()) {
     return FailedPreconditionError("EventLoop is not bound");
   }
-  scheduler_.CheckOwner();
+  processor_.CheckOwner();
   if (empty) {
     BASE_LOG_EVERY_N_SEC(
         Warning, 5, "EventLoop::RegisterExecution rejected an empty callback");
     return base::InvalidArgumentError("empty execution callback");
   }
-  if (!scheduler_.accepting()) {
+  if (!processor_.accepting()) {
     LOGD("EventLoop::RegisterExecution rejected: loop stopped");
     return base::FailedPreconditionError("loop stopped");
   }
@@ -184,7 +184,7 @@ Status EventLoop::ValidateExecution(bool empty) {
 }
 
 bool EventLoop::UnregisterExecution(uint64_t id) {
-  scheduler_.CheckOwner();
+  processor_.CheckOwner();
   auto it = std::find_if(execution_registrations_.begin(),
                          execution_registrations_.end(),
                          [id](const auto& entry) { return entry->id == id; });
@@ -203,7 +203,7 @@ base::Status EventLoop::RegisterSocket(SocketFd fd,
   if (!IsBound()) {
     return FailedPreconditionError("EventLoop is not bound");
   }
-  scheduler_.CheckOwner();
+  processor_.CheckOwner();
   if (!ValidSocket(fd) || !ValidSocketEvents(events) || !listener) {
     BASE_LOG_EVERY_N_SEC(Warning, 5,
                          "EventLoop::RegisterSocket invalid arguments: fd={} "
@@ -212,7 +212,7 @@ base::Status EventLoop::RegisterSocket(SocketFd fd,
                          (listener != nullptr));
     return base::InvalidArgumentError("invalid socket registration");
   }
-  if (!scheduler_.accepting()) {
+  if (!processor_.accepting()) {
     LOGD("EventLoop::RegisterSocket rejected: loop stopped, fd={}", fd);
     return base::FailedPreconditionError("loop stopped");
   }
@@ -240,7 +240,7 @@ base::Status EventLoop::RegisterSocket(SocketFd fd,
 }
 
 base::Status EventLoop::UnregisterSocket(SocketFd fd) {
-  scheduler_.CheckOwner();
+  processor_.CheckOwner();
   auto it = sockets_.find(fd);
   if (it == sockets_.end()) {
     LOGD("EventLoop::UnregisterSocket: unknown fd={}", fd);
@@ -256,7 +256,7 @@ base::Status EventLoop::UnregisterSocket(SocketFd fd) {
 }
 
 base::Status EventLoop::RearmSocket(SocketFd fd, SocketEventMask events) {
-  scheduler_.CheckOwner();
+  processor_.CheckOwner();
   if (!ValidSocketEvents(events)) {
     BASE_LOG_EVERY_N_SEC(Warning, 5,
                          "EventLoop::RearmSocket invalid events={} fd={}",
@@ -287,7 +287,7 @@ base::Status EventLoop::RearmSocket(SocketFd fd, SocketEventMask events) {
 
 base::Status EventLoop::ArtificiallyNotifyEvent(SocketFd fd,
                                                 SocketEventMask events) {
-  scheduler_.CheckOwner();
+  processor_.CheckOwner();
   if (!ValidSocketEvents(events)) {
     BASE_LOG_EVERY_N_SEC(
         Warning, 5,
@@ -310,7 +310,7 @@ base::Status EventLoop::ArtificiallyNotifyEvent(SocketFd fd,
 }
 
 base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
-  if (!IsBound() || std::this_thread::get_id() != scheduler_.owner_thread()) {
+  if (!IsBound() || std::this_thread::get_id() != processor_.owner_thread()) {
     return FailedPreconditionError(
         "EventLoop RunOnce requires its bound owner");
   }
@@ -329,7 +329,7 @@ base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
     bool& value;
     ~Reset() { value = false; }
   } reset{running_};
-  auto& scheduler = scheduler_;
+  auto& processor = processor_;
   const Timestamp limit = max_wait == base::TimeDelta::Zero()
                               ? Timestamp::Zero()
                           : max_wait == base::TimeDelta::Infinite()
@@ -342,26 +342,27 @@ base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
   if (!artificial_sockets_.empty()) {
     PrepareArtificialEvents();
   }
-  const uint64_t cutoff = scheduler.BeginTurn();
-  const bool ran_tasks = scheduler.RunTasks();
-#if defined(__linux__) || defined(__APPLE__)
-  // This is the same no-user-I/O poll that the epoll/kqueue Wait wrapper would
-  // skip. Recheck after callbacks, which may register timers, hooks or I/O.
+  const uint64_t cutoff = processor.BeginTurn();
+  const bool ran_tasks = processor.RunTasks();
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+  // A task-only loop has no user native completion to poll. Recheck after
+  // callbacks, which may register timers, hooks or I/O. Coalesced wakes stay
+  // queued until the next blocking wait; processor ingress remains visible.
   // Public owner/reentrancy checks and the frozen task turn remain unchanged.
   if (ran_tasks && !native_io_used_.load(std::memory_order_relaxed) &&
-      !scheduler.HasTimers() && ready_.empty() &&
+      !processor.HasTimers() && ready_.empty() &&
       execution_registrations_.empty() && execution_snapshot_.empty()) {
     BASE_DCHECK(pending_sockets_.empty() && artificial_sockets_.empty() &&
                 socket_batch_.empty());
     return base::OkStatus();
   }
 #endif
-  if (scheduler.HasTimers()) {
-    scheduler.TakeReady(clock().Now(), cutoff, ready_);
+  if (processor.HasTimers()) {
+    processor.TakeReady(clock().Now(), cutoff, ready_);
   }
   const bool had_tasks = ran_tasks || !ready_.empty();
   if (!ready_.empty()) {
-    scheduler.RunReady(ready_);
+    processor.RunReady(ready_);
   }
   const Timestamp execution_deadline =
       execution_registrations_.empty() && execution_snapshot_.empty()
@@ -372,7 +373,7 @@ base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
   // possible.
   Timestamp deadline = Timestamp::Zero();
   if (!had_tasks && pending_sockets_.empty() && artificial_sockets_.empty()) {
-    deadline = std::min({limit, execution_deadline, scheduler.NextDeadline()});
+    deadline = std::min({limit, execution_deadline, processor.NextDeadline()});
   }
   base::Status status = Wait(deadline);
   if (status.ok() && !had_tasks && deadline != Timestamp::Zero() &&
@@ -381,7 +382,7 @@ base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
     // ordinary snapshot and then polling I/O again. Keep execution-hook order
     // unchanged, and keep the original timer cutoff below. Native callbacks
     // that queued owner work prevent this handoff from overtaking that work.
-    scheduler.RunTasksAfterWait();
+    processor.RunTasksAfterWait();
   }
   if (!pending_sockets_.empty() || !socket_batch_.empty()) {
     status.Update(DispatchSocketEvents());
@@ -391,11 +392,11 @@ base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
   }
   // Waiting/I/O can make an older timer due. Reuse the original cutoff so a
   // callback cannot repeatedly rearm itself and monopolize this RunOnce.
-  if (scheduler.HasTimers()) {
-    scheduler.TakeReady(clock().Now(), cutoff, ready_);
+  if (processor.HasTimers()) {
+    processor.TakeReady(clock().Now(), cutoff, ready_);
   }
   if (!ready_.empty()) {
-    scheduler.RunReady(ready_);
+    processor.RunReady(ready_);
   }
   if (!execution_registrations_.empty() || !execution_snapshot_.empty()) {
     RunExecutions();
@@ -406,7 +407,7 @@ base::Status EventLoop::RunOnce(base::TimeDelta max_wait) {
 bool EventLoop::IsOnLoopThread() const {
   const auto state = state_.load(std::memory_order_acquire);
   return state != State::kUnbound && state != State::kClosed &&
-         scheduler_.IsOwner();
+         processor_.IsOwner();
 }
 
 const Clock& EventLoop::clock() const {
@@ -414,11 +415,11 @@ const Clock& EventLoop::clock() const {
 }
 
 void EventLoop::StopAcceptingTasks() {
-  scheduler_.Stop();
-  // A callback may stop the loop after the current batch left the scheduler.
+  processor_.Stop();
+  // A callback may stop the loop after the current batch left the processor.
   for (auto& entry : ready_) {
     if (!entry.task->reusable) {
-      scheduler_.Cancel(*entry.task);
+      processor_.Cancel(*entry.task);
     }
   }
 }
@@ -431,7 +432,7 @@ base::Status EventLoop::UpdateSocketWatch(SocketFd, uint64_t, SocketEventMask) {
 void EventLoop::NotifySocketEvent(SocketFd fd,
                                   uint64_t id,
                                   SocketEventMask events) {
-  scheduler_.CheckOwner();
+  processor_.CheckOwner();
   auto it = sockets_.find(fd);
   if (it != sockets_.end() && it->second->id == id) {
     QueueSocketEvent(it->second, events & it->second->armed);
@@ -441,7 +442,7 @@ void EventLoop::NotifySocketEvent(SocketFd fd,
 }
 
 void EventLoop::CloseSockets() {
-  scheduler_.CheckOwner();
+  processor_.CheckOwner();
   while (!sockets_.empty()) {
     (void)UnregisterSocket(sockets_.begin()->first);
   }

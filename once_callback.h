@@ -1,7 +1,7 @@
 #ifndef BASE_ONCE_CALLBACK_H_
 #define BASE_ONCE_CALLBACK_H_
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <cassert>
 #endif
 #include <cstddef>
@@ -12,10 +12,11 @@
 #include <utility>
 
 namespace base {
-
-#if defined(__linux__)
-class ImmediateTaskQueue;
 class TaskScheduler;
+
+#if defined(__linux__) || defined(__APPLE__)
+class TaskQueue;
+class TaskProcessor;
 #endif
 
 // Recognize empty nullable callback wrappers without requiring every callable
@@ -187,13 +188,18 @@ class OnceCallback {
   }
 
  private:
-#if defined(__linux__)
-  friend class ImmediateTaskQueue;
+#if defined(__linux__) || defined(__APPLE__)
+  friend class TaskQueue;
+  friend class TaskProcessor;
   friend class TaskScheduler;
 
   template <class F>
   static constexpr bool CanEmplaceTrivial =
       sizeof(std::decay_t<F>) <= 64 &&
+#if defined(__APPLE__)
+      // Larger captures retain the existing erased move path on Apple ARM.
+      sizeof(std::decay_t<F>) <= 2 * sizeof(void*) &&
+#endif
       alignof(std::decay_t<F>) <= alignof(std::max_align_t) &&
       std::is_trivially_constructible_v<std::decay_t<F>, F&&> &&
       std::is_trivially_destructible_v<std::decay_t<F>> &&

@@ -6,9 +6,11 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <thread>
 #include <type_traits>
 #include <utility>
 
+#include "base/check.h"
 #include "base/scheduled_task.h"
 
 namespace base {
@@ -16,7 +18,7 @@ namespace base {
 // Each allocation retains the cache through reuse, including while only weak
 // references remain. Allocator copies borrow that reference. Cached raw blocks
 // contain no live task or capture; StopCaching releases them before the
-// scheduler's lifetime reference can disappear.
+// processor's lifetime reference can disappear.
 template <typename T>
 class DelayedTaskAllocator {
  public:
@@ -51,8 +53,8 @@ class DelayedTaskAllocator {
 
 // Store the concrete capture with its node. Dispatch owns capture cleanup
 // during execution, so self-cancellation cannot release a running capture.
-// Used by PostDelayedTask, including nonpositive delays. PostTask uses separate
-// ImmediateTask queue storage instead of this shared node.
+// Used by PostDelayedTask, including nonpositive delays normalized to 500us.
+// PostTask uses Task queue storage instead of this shared node.
 template <typename Callback>
 struct DelayedTask : ScheduledTask {
   template <typename F>
@@ -78,14 +80,14 @@ class EventLoop;
 // Move-only cancellation handle for a one-shot EventLoop task. Keeping the
 // handle does not keep the loop alive. Destruction cancels unless detached;
 // moving transfers that responsibility, and move assignment cancels old work.
-// Returned by PostDelayedTask; PostTask returns ScopedImmediateTask instead.
+// Returned directly by EventLoop::PostDelayedTask.
 class ScopedDelayedTask {
  public:
   ScopedDelayedTask() = default;
 
-  ~ScopedDelayedTask();
+  ~ScopedDelayedTask() { Cancel(); }
 
-  ScopedDelayedTask(ScopedDelayedTask&&) noexcept;
+  ScopedDelayedTask(ScopedDelayedTask&&) noexcept = default;
 
   ScopedDelayedTask& operator=(ScopedDelayedTask&&) noexcept;
 
@@ -93,20 +95,35 @@ class ScopedDelayedTask {
 
   ScopedDelayedTask& operator=(const ScopedDelayedTask&) = delete;
 
-  // Cancel/destruction before the scheduler is closed require the owner thread,
+  // Cancel/destruction before the processor is closed require the owner thread,
   // even if the callback has already finished. Idempotent, not preemptive: a
   // running callback completes normally. Cancellation preserves handle
   // validity.
-  void Cancel();
+  void Cancel() {
+    if (!task_) {
+      return;
+    }
+    if (!task_->pending.load(std::memory_order_acquire)) {
+#ifndef NDEBUG
+      if (task_->lifetime->processor.load(std::memory_order_acquire)) {
+        BASE_DCHECK(task_->lifetime->owner == std::this_thread::get_id());
+      }
+#endif
+      return;
+    }
+    CancelPendingTask();
+  }
 
   // Relinquish cancellation without cancelling the task; safe on a producer
-  // thread. The scheduler retains pending work. This handle becomes invalid.
-  void Detach();
+  // thread. The processor retains pending work. This handle becomes invalid.
+  void Detach() { task_.reset(); }
 
   // Snapshot of pending state, not proof that a callback has finished. It is
   // cleared before invocation. May be queried cross-thread provided nobody is
   // concurrently moving, detaching or destroying this same handle object.
-  bool IsPending() const;
+  bool IsPending() const {
+    return task_ && task_->pending.load(std::memory_order_acquire);
+  }
 
   // True after successful submission until moved-from/detached, even when the
   // task has completed, was cancelled, or its EventLoop was closed/destroyed.
@@ -114,7 +131,9 @@ class ScopedDelayedTask {
 
  private:
   friend class EventLoop;
-  explicit ScopedDelayedTask(std::shared_ptr<ScheduledTask> task);
+  void CancelPendingTask();
+  explicit ScopedDelayedTask(std::shared_ptr<ScheduledTask> task)
+      : task_(std::move(task)) {}
   std::shared_ptr<ScheduledTask> task_;
 };
 

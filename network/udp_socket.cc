@@ -413,7 +413,7 @@ bool UdpSocket::CancelReceive() {
 void UdpSocket::Notify() {
   if (!pump_task_.IsPending()) {
     pump_task_ = loop_.PostTask([this] { Pump(); });
-    BASE_CHECK(pump_task_.IsValid());
+    BASE_DCHECK(pump_task_.IsValid());
   }
 }
 
@@ -481,7 +481,7 @@ void UdpSocket::DriveSend() {
       BlockSend(result.error);
       break;
     }
-    BASE_CHECK(count > 0 && count <= budget + 1);
+    BASE_DCHECK(count > 0 && count <= budget + 1);
     budget -= count - 1;
     CompleteSend(operation, count, result.error, result.bytes);
     if (!result.error) {
@@ -535,7 +535,9 @@ bool UdpSocket::PrepareReceive() {
   if (result.kind == IoResult::kBlocked) {
     receive_blocked_ = true;
     if (registered_ && !loop_.SupportsEdgeTriggered()) {
-      BASE_CHECK(loop_.RearmSocket(fd_, kSocketEventReadable).ok());
+      [[maybe_unused]] const auto status =
+          loop_.RearmSocket(fd_, kSocketEventReadable);
+      BASE_DCHECK(status.ok());
     }
     return false;
   }
@@ -573,8 +575,8 @@ void UdpSocket::ReceiveCompleted(int error, size_t bytes) {
 }
 
 void UdpSocket::SendCompleted(int error, size_t bytes) {
-  BASE_CHECK(sends_ &&
-             sends_.front()->cursor < sends_.front()->Packets().size());
+  BASE_DCHECK(sends_ &&
+              sends_.front()->cursor < sends_.front()->Packets().size());
   if (sends_.front()->inflight_count > 1 && UnsupportedSegmentation(error) &&
       options_.send_segmentation == SocketFeature::kAuto) {
     capabilities_.send_segmentation = false;
@@ -672,7 +674,9 @@ void UdpSocket::BlockSend(int error) {
     RetrySend();
   } else {
     if (registered_ && !loop_.SupportsEdgeTriggered()) {
-      BASE_CHECK(loop_.RearmSocket(fd_, kSocketEventWritable).ok());
+      [[maybe_unused]] const auto status =
+          loop_.RearmSocket(fd_, kSocketEventWritable);
+      BASE_DCHECK(status.ok());
     }
   }
 }
@@ -687,7 +691,7 @@ void UdpSocket::RetrySend() {
         Notify();
       },
       TimeDelta::FromMilliseconds(retry_ms_));
-  BASE_CHECK(retry_.IsValid());
+  BASE_DCHECK(retry_.IsValid());
   retry_ms_ = std::min(32u, retry_ms_ * 2);
 }
 

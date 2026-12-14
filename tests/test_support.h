@@ -81,13 +81,13 @@ inline TestLoopPtr NewLoop() {
 
 // Direct scheduler policy tests still run entirely on their constructing
 // thread.
-class TestTaskScheduler : public base::TaskScheduler {
+class TestTaskProcessor : public base::TaskProcessor {
  public:
-  explicit TestTaskScheduler(const base::Clock& clock) : TaskScheduler(clock) {
+  explicit TestTaskProcessor(const base::Clock& clock) : TaskProcessor(clock) {
     Bind();
   }
 
-  ~TestTaskScheduler() { Close(); }
+  ~TestTaskProcessor() { Close(); }
 };
 
 template <typename Predicate>

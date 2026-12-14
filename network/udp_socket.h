@@ -3,11 +3,11 @@
 
 #include <array>
 #include <memory>
-#include "base/immediate_task.h"
 #include "base/network/socket.h"
 #include "base/network/socket_queue.h"
 #include "base/network/socket_subscription.h"
 #include "base/network/udp_packet.h"
+#include "base/task.h"
 
 #if BASE_ENABLE_COROUTINES
 #include "base/coroutine/udp_awaiter.h"
@@ -200,7 +200,8 @@ class UdpSocket final : public Socket {
   Status ReceiveOnce(ReceiveCompletion completion);
   // Cancel that receiver; true means no asynchronous confirmation remains.
   bool CancelReceive();
-  // Coalesce owner-thread progress with EventLoop::PostTask, including close.
+  // Coalesce owner-thread progress with EventLoop::PostTask,
+  // including close.
   void Notify();
   // Run one bounded dispatch and keep close from completing inside callbacks.
   void Pump();
@@ -326,8 +327,8 @@ class UdpSocket final : public Socket {
   Status receive_status_;
   bool send_blocked_ = false;
   bool pumping_ = false;  // Owner-thread guard beside hot receive flags.
-  ScopedImmediateTask
-      pump_task_;  // At most one queued progress task for this transport.
+  // At most one queued progress task for this transport.
+  ScopedTask pump_task_;
   ScopedDelayedTask retry_;
   unsigned retry_ms_ = 1;
 };

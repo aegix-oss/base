@@ -129,6 +129,59 @@ void SingleCompletionPoll() {
   }
 }
 
+void FirstNativeSubmissionFromTask() {
+  for (bool expose_handle : {false, true}) {
+    auto loop = NewLoop();
+    Completion completion;
+    completion.native.callback = OnCompletion;
+    // First exercise task-only turns, then introduce native work from inside
+    // a callback. RunOnce must recheck native admission after running tasks.
+    int tasks = 0;
+    for (int i = 0; i < 3; ++i) {
+      loop->PostTask([&] { ++tasks; }).Detach();
+      REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
+    }
+    loop->PostTask([&] {
+      ++tasks;
+      if (expose_handle) {
+        REQUIRE(PostQueuedCompletionStatus(loop->native_handle(), 0, 0,
+                                           &completion.native.overlapped));
+      } else {
+        REQUIRE_OK(NativeLoop(*loop).Submit(completion.native));
+      }
+    }).Detach();
+    REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
+    REQUIRE(tasks == 4);
+    REQUIRE(completion.delivered);
+  }
+}
+
+void TaskOnlyWakeAfterSkippedPolls() {
+  auto loop = NewLoop();
+  int tasks = 0;
+  std::thread first([&] {
+    loop->PostTask([&] { ++tasks; }).Detach();
+  });
+  first.join();
+  REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
+  REQUIRE(tasks == 1);
+  loop->PostTask([&] { ++tasks; }).Detach();
+  REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
+  REQUIRE(tasks == 2);
+  // No ordinary work remains: consume any wake left by task-only turns.
+  REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
+  std::thread next([&] {
+    Sleep(10);
+    loop->PostTask([&] { ++tasks; }).Detach();
+  });
+  const auto started = loop->clock().Now();
+  REQUIRE_OK(loop->RunOnce(base::TimeDelta::FromSeconds(1)));
+  next.join();
+  REQUIRE(tasks == 3);
+  REQUIRE(loop->clock().Now() - started <
+          base::TimeDelta::FromMilliseconds(500));
+}
+
 void NativeSubmissionWithArmedTimer() {
   for (int i = 0; i < 20; ++i) {
     auto loop = NewLoop();
@@ -478,6 +531,8 @@ int main() {
   NativeSubmissionDuringTaskWait();
   NativeCallbackPostOrdering();
   SingleCompletionPoll();
+  FirstNativeSubmissionFromTask();
+  TaskOnlyWakeAfterSkippedPolls();
   NativeSubmissionWithArmedTimer();
   RearmCancelAndPoll();
   DestroyWithPendingNotification();

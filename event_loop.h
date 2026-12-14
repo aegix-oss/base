@@ -13,12 +13,11 @@
 #include "base/clock.h"
 #include "base/delayed_task.h"
 #include "base/flat_hash_map.h"
-#include "base/immediate_task.h"
 #include "base/status.h"
 #include "base/statusor.h"
-#include "base/task_scheduler.h"
+#include "base/task.h"
+#include "base/task_processor.h"
 #include "base/timer.h"
-
 
 namespace base {
 #if defined(_WIN32)
@@ -97,7 +96,7 @@ class EventLoop {
   // retain it on the owner or call Detach() for fire-and-forget work. Producer
   // threads must detach or transfer their handles to the owner for
   // cancellation.
-  [[nodiscard]] ScopedImmediateTask PostTask(std::nullptr_t) {
+  [[nodiscard]] ScopedTask PostTask(std::nullptr_t) {
     ReportEmptyTask();
     return {};
   }
@@ -107,12 +106,12 @@ class EventLoop {
     return {};
   }
 
-  // Immediate work is owned by ImmediateTaskQueue. The returned handle supports
-  // cancellation, Detach(), IsValid() and cross-thread IsPending() snapshots.
+  // Immediate work is owned by TaskQueue. The concrete handle retains
+  // cancellation and cross-thread pending queries without a public wrapper.
   template <class Callback>
     requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
              std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
-  [[nodiscard]] ScopedImmediateTask PostTask(Callback&& callback) {
+  [[nodiscard]] ScopedTask PostTask(Callback&& callback) {
     if (IsEmptyCallback(callback)) {
       ReportEmptyTask();
       return {};
@@ -121,17 +120,17 @@ class EventLoop {
       DiscardCallback(std::forward<Callback>(callback));
       return {};
     }
-    auto task = scheduler_.PostImmediate(std::forward<Callback>(callback));
-    if (task.IsValid() && !IsOnLoopThread()) {
+    bool wake = false;
+    auto task =
+        processor_.PostTask(std::forward<Callback>(callback), nullptr, &wake);
+    if (task.IsValid() && wake) {
       WakeUp();
     }
     return task;
   }
 
-  // DelayedTask nodes use the loop clock and shared timer heap for positive
-  // delays. Nonpositive delays remain in the ordinary dispatch phase. Delivery
-  // is asynchronous and not guaranteed at the exact requested time. Concrete
-  // callable storage lets the capture and delayed node share one allocation.
+  // Always returns a delayed handle. The processor normalizes nonpositive
+  // delays to 500 microseconds, exactly as for the public delayed API.
   template <class Callback>
     requires(std::is_constructible_v<std::decay_t<Callback>, Callback&&> &&
              std::is_invocable_r_v<void, std::decay_t<Callback>&&>)
@@ -147,9 +146,11 @@ class EventLoop {
       return {};
     }
 
-    auto task = scheduler_.PostDelay(std::forward<Callback>(callback), delay);
-    // The owner observes its submissions before its next blocking wait.
-    if (task && !IsOnLoopThread()) {
+    bool wake = false;
+    auto task = processor_.PostDelayedTask(std::forward<Callback>(callback),
+                                           delay, nullptr, &wake);
+    // Reuse the processor's owner check from this successful publication.
+    if (task && wake) {
       WakeUp();
     }
     return ScopedDelayedTask(std::move(task));
@@ -178,7 +179,7 @@ class EventLoop {
       return status;
     }
     return std::unique_ptr<Timer>(
-        new Timer(scheduler_.MakeTimer(std::forward<Callback>(callback))));
+        new Timer(processor_.MakeTimer(std::forward<Callback>(callback))));
   }
   // Owner-only protocol progress hook, called before and after the native wait
   // in a successful RunOnce. The result is a wait hint measured from callback
@@ -259,11 +260,11 @@ class EventLoop {
 
  protected:
 #if defined(__linux__) || defined(__APPLE__)
-  // Conservative by default for custom backends. epoll/kqueue opt out until
+  // Conservative by default for custom backends. native backends opt out until
   // native I/O is registered or the native handle escapes to an adapter.
   mutable std::atomic<bool> native_io_used_{true};
 #endif
-  // Called by Bind after scheduler ownership is established, before admission.
+  // Called by Bind after processor ownership is established, before admission.
   // A task-only custom backend may use these default no-op implementations.
   virtual Status Initialize();
 
@@ -317,7 +318,7 @@ class EventLoop {
     }
 #endif
     bool wake = false;
-    const bool posted = scheduler_.PostImmediate<false>(
+    const bool posted = processor_.PostTask<false>(
         std::forward<Callback>(callback), run_allowed, &wake);
 #ifndef NDEBUG
     if (!posted) {
@@ -385,11 +386,16 @@ class EventLoop {
   enum class State { kUnbound, kBinding, kBound, kClosing, kClosed };
   std::atomic<State> state_{State::kUnbound};
   const Clock& clock_;
-  TaskScheduler scheduler_;
+  TaskProcessor processor_;
   std::vector<ReadyScheduledTask> ready_;
   uint64_t next_execution_id_ = 1;
   uint64_t next_socket_id_ = 1;
   bool running_ = false;
+#if defined(_WIN32)
+ protected:
+  // Use existing tail padding; registering I/O must not shift hot containers.
+  mutable std::atomic<bool> native_io_used_{true};
+#endif
 };
 
 // Construct an unbound host loop on any thread. Call Bind on its future owner;

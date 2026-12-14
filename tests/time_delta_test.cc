@@ -66,8 +66,8 @@ int main() {
   delayed.Cancel();
   auto immediate =
       loop->PostDelayedTask([&] { ++ran; }, TimeDelta::MinusInfinite());
-  REQUIRE_OK(loop->RunOnce(TimeDelta::Zero()));
-  REQUIRE(ran == 1 && !immediate.IsPending());
+  RunUntil(*loop, [&] { return ran == 1; });
+  REQUIRE(!immediate.IsPending());
   auto execution =
       loop->RegisterExecution([] { return TimeDelta::Infinite(); });
   REQUIRE_OK(execution.status());

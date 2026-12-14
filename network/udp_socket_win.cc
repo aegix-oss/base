@@ -158,7 +158,7 @@ Status UdpSocket::PlatformOpen() {
 
 UdpSocket::IoResult UdpSocket::TryReceive() {
   auto& n = *platform_;
-  BASE_CHECK(!n.receive.pending);
+  BASE_DCHECK(!n.receive.pending);
   n.receive_buffer = {static_cast<ULONG>(options_.max_receive_packet_size),
                       reinterpret_cast<char*>(receive_buffer_.data())};
   n.received = {};
@@ -199,7 +199,7 @@ UdpSocket::IoResult UdpSocket::TrySend(const Datagram& packet,
                                        size_t segment_size,
                                        bool allow_pending) {
   auto& n = *platform_;
-  BASE_CHECK(!n.send.pending);
+  BASE_DCHECK(!n.send.pending);
   size_t count = 0;
   for (auto buffer : packet.buffers) {
     if (buffer.empty()) {

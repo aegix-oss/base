@@ -63,9 +63,9 @@ lifetime and thread restrictions.
   produce a void corral awaitable; value-returning tasks are awaited inside it.
   Arguments are decayed and owned, unless explicitly wrapped in `std::ref`.
 * `WaitFor(TimeDelta)` starts its duration when awaited. Nonpositive durations
-  complete in a later turn. Infinite durations remain pending until cancelled.
+  become 500 microseconds. Infinite durations remain pending until cancelled.
 * `WaitUntil(Timestamp)` uses the owning EventLoop's monotonic clock domain.
-  Past deadlines still yield; Zero is invalid, and Infinite is cancellable.
+  Past deadlines wait for 500 microseconds; Zero is invalid, and Infinite is cancellable.
   At suspension, a finite deadline is converted to a remaining delay for
   `PostDelayedTask`; its subsequent clock sample can shift delivery slightly
   later than the original deadline.
@@ -75,9 +75,11 @@ lifetime and thread restrictions.
 DelayedAwaiter and yield objects must be constructed and awaited on the owning Executor
 thread, and cannot outlive the loop. Their callbacks never access the awaiter
 after resuming it, since resumption may destroy its coroutine frame.
-`DelayedAwaiter` uses a one-shot `PostDelayedTask` held by `ScopedDelayedTask`, which cancels the
-continuation when the wait is cancelled or destroyed. Nonpositive delays use
-the ordinary task queue; positive delays share the scheduler's timer heap.
+`DelayedAwaiter` directly holds the `ScopedDelayedTask` returned by
+`PostDelayedTask`, which cancels the continuation when the wait is
+cancelled or destroyed. All waits use the timer heap; nonpositive delays are
+normalized to 500 microseconds. `Yield` keeps a concrete `ScopedTask`
+and does not incur this delay.
 
 Use corral's `Task<T>`, `CORRAL_WITH_NURSERY`, `anyOf`, `allOf`, `TaskStarted`,
 `Shared`, `Event` and `Channel` directly. These objects belong to a single
