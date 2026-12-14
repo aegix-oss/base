@@ -4,6 +4,11 @@ foreach(name IN ITEMS hash_map callback timer udp_socket tcp_socket)
   target_link_libraries(base_${name}_benchmark PRIVATE base::base)
 endforeach()
 
+option(BASE_BUILD_IO_COMPARE "Build isolated base/Boost.Asio/Asio CPU comparisons" OFF)
+if(BASE_BUILD_IO_COMPARE)
+  add_subdirectory(io_compare)
+endif()
+
 # Optional comparison against the actual, locally built QUICHE UDP API.
 # Supply its existing include directories/libraries; base never depends on it.
 set(BASE_UDP_QUICHE_INCLUDE_DIRS "" CACHE STRING "QUICHE benchmark include directories")
