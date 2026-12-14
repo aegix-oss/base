@@ -1,0 +1,155 @@
+--- a/corral/Executor.h
++++ b/corral/Executor.h
+@@ -35,6 +35,7 @@
+ #include "config.h"
+ #include "defs.h"
+ #include "detail/Queue.h"
++#include "detail/ResumePolicy.h"
+ #include "detail/ScopeGuard.h"
+ #include "detail/introspect.h"
+ #include "detail/platform.h"
+@@ -155,7 +156,7 @@
+             // likely way to hit this is by destroying an UnsafeNursery
+             // inside an async task, which deals with the pending callbacks
+             // using Executor::drain().
+-            scheduled_->buffer_.for_each_item([&](Task& task) {
++            scheduled_->for_each_item([&](Task& task) {
+                 if (task.second == this) {
+                     task.first = +[](void*) noexcept {};
+                     task.second = nullptr;
+@@ -164,6 +165,7 @@
+         }
+ 
+         CORRAL_ASSERT(buffer_.empty());
++        if (policy_ && policy_->pending()) std::terminate();
+         if (running_ != nullptr) {
+             *running_ = false;
+         }
+@@ -218,8 +220,9 @@
+         } else if (current() != nullptr &&
+                    current()->eventLoopID_ == eventLoopID_) {
+             // Schedule the current executor to run our callbacks
+-            scheduled_ = current();
+-            scheduled_->runSoon([this]() noexcept { runOnce(); });
++            // capture() may be writing to a temporary queue.
++            scheduled_ = current()->ready_;
++            current()->runSoon([this]() noexcept { runOnce(); });
+         } else {
+             // No current executor, or it's for a different event loop:
+             // run our callbacks immediately
+@@ -289,6 +292,30 @@
+     }
+ 
+   private:
++    friend class ::base::coro::SpawnScope;
++    friend class detail::BasePromise;
++    detail::BoundResumePolicy* policy_ = nullptr;
++
++    [[nodiscard]] bool bindResumePolicy(
++            detail::BoundResumePolicy& policy) noexcept {
++        if (policy_ || running_ || scheduled_ || ready_ != &buffer_ ||
++            !buffer_.empty() || policy.pending()) {
++            return false;
++        }
++        policy_ = &policy;
++        return true;
++    }
++
++    bool offerResume(detail::BasePromise& p) noexcept {
++        if (!policy_) return false;
++#ifndef NDEBUG
++        ++policy_->offered_;
++        if (ready_ == &buffer_ && !buffer_.empty()) ++policy_->queued_;
++#endif
++        return ready_ == &buffer_ && buffer_.empty() && current() == this &&
++               policy_->offer(p);
++    }
++
+     void runOnce() noexcept {
+         scheduled_ = nullptr;
+         if (running_ == nullptr) {
+@@ -314,11 +341,31 @@
+             }
+         });
+ 
+-        while (*running && !tasks.empty()) {
++        auto* pol = policy_;
++        if (!pol) {
++            while (*running && !tasks.empty()) {
++                // Copy both fields before pop_front(). A structured binding
++                // makes MSVC 19.44 unpack the pair via a vector register.
++                auto fn = tasks.front().first;
++                auto arg = tasks.front().second;
++                tasks.pop_front();
++                fn(arg);
++            }
++            return;
++        }
++        const bool main = &tasks == &buffer_;
++        const bool previous = pol->enter(main && running == &b);
++        while (*running) {
++            if (main && pol->pending()) {
++                pol->drain(running);
++                continue;
++            }
++            if (tasks.empty()) break;
+             auto [fn, arg] = tasks.front();
+             tasks.pop_front();
+             fn(arg);
+         }
++        if (*running) pol->enter(previous);
+     }
+ 
+     static Executor*& current() noexcept {
+@@ -345,9 +392,8 @@
+ 
+     bool* running_ = nullptr;
+ 
+-    /// Stores the pointer to an outer executor on which we've scheduled
+-    /// our runOnce() to run soon, or nullptr if not scheduled.
+-    Executor* scheduled_ = nullptr;
++    // The actual queue holding our runOnce, including a capture queue.
++    Tasks* scheduled_ = nullptr;
+ 
+     const void* rootAwaitable_ = nullptr;
+     void (*collectTaskTree_)(const void* root,
+--- a/corral/detail/Promise.h
++++ b/corral/detail/Promise.h
+@@ -266,6 +266,23 @@
+         CORRAL_TRACE("pr %p already scheduled, skipping", this);
+     }
+ 
++    friend class ::base::coro::SpawnScope;
++
++    static void resumeOne(CoroutineHandle<BasePromise> h) noexcept {
++        BasePromise& self = h.promise();
++        CORRAL_TRACE("pr %p resumed", &self);
++        self.state_ = State::Running;
++        auto guard = self.executor_->markActive(self.proxyHandle());
++        h.resume();
++    }
++
++    static void driveChained(BoundResumePolicy& policy,
++                             const bool* live) noexcept {
++        policy.consume(live, [](BasePromise& p) noexcept {
++            resumeOne(p.realHandle());
++        });
++    }
++
+     /// Called if anybody resume()s proxyHandle(), i.e., this task's
+     /// awaitee completed or the handle returned from start() was resumed.
+     void doResume() {
+@@ -275,11 +292,8 @@
+         // Prevent further doResume()s from scheduling the task again
+         onResume<&BasePromise::doNothing>();
+ 
++        if (executor_->offerResume(*this)) return;
+         executor_->runSoon([h = realHandle()]() noexcept {
+-            BasePromise& self = h.promise();
+-            CORRAL_TRACE("pr %p resumed", &self);
+-            self.state_ = State::Running;
+-            auto guard = self.executor_->markActive(self.proxyHandle());
+-            h.resume();
++            resumeOne(h);
+         });
+     }

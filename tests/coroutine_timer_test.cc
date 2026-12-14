@@ -17,8 +17,8 @@ std::unique_ptr<base::Timer> NewTimer(base::EventLoop& loop) {
   return std::move(*result);
 }
 
-void ModesAndReuse() {
-  base::Executor executor;
+void ModesAndReuse(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool done = false;
   executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
@@ -62,8 +62,8 @@ void ModesAndReuse() {
   REQUIRE(done);
 }
 
-void RescheduleAndSingleWaiter() {
-  base::Executor executor;
+void RescheduleAndSingleWaiter(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool done = false;
   executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
@@ -110,8 +110,8 @@ void RescheduleAndSingleWaiter() {
   REQUIRE(done);
 }
 
-void CancelAndDestroy() {
-  base::Executor executor;
+void CancelAndDestroy(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool done = false;
   executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
@@ -155,8 +155,8 @@ void CancelAndDestroy() {
   REQUIRE(done);
 }
 
-void CorralCancellation() {
-  base::Executor executor;
+void CorralCancellation(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool done = false;
   executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
@@ -189,8 +189,8 @@ void CorralCancellation() {
   REQUIRE(done);
 }
 
-void SameBatchAndStoppedAdmission() {
-  base::Executor executor;
+void SameBatchAndStoppedAdmission(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool done = false;
   executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
@@ -218,8 +218,8 @@ void SameBatchAndStoppedAdmission() {
   REQUIRE(done);
 }
 
-void ShutdownAndLoopLifetime() {
-  base::Executor executor;
+void ShutdownAndLoopLifetime(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool unwound = false;
   executor.Run([&]() -> coro::Task<void> {
     struct Guard {
@@ -247,8 +247,8 @@ void ShutdownAndLoopLifetime() {
   timer.reset();
 }
 
-void DeferredNotificationReuse() {
-  base::Executor executor;
+void DeferredNotificationReuse(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool done = false;
   executor.Run([&]() -> coro::Task<void> {
     auto& loop = executor.event_loop();
@@ -291,11 +291,14 @@ void DeferredNotificationReuse() {
 }
 
 int main() {
-  ModesAndReuse();
-  RescheduleAndSingleWaiter();
-  CancelAndDestroy();
-  CorralCancellation();
-  SameBatchAndStoppedAdmission();
-  ShutdownAndLoopLifetime();
-  DeferredNotificationReuse();
+  for (auto mode : {base::CoroutineResumeMode::kCorralFifo,
+                    base::CoroutineResumeMode::kBaseChained}) {
+    ModesAndReuse(mode);
+    RescheduleAndSingleWaiter(mode);
+    CancelAndDestroy(mode);
+    CorralCancellation(mode);
+    SameBatchAndStoppedAdmission(mode);
+    ShutdownAndLoopLifetime(mode);
+    DeferredNotificationReuse(mode);
+  }
 }

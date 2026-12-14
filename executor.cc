@@ -21,7 +21,26 @@ class CurrentExecutorGuard {
 }  // namespace
 
 Executor::Executor(std::string thread_name)
-    : thread_name_(std::move(thread_name)) {
+    : Executor(std::move(thread_name),
+               BASE_ENABLE_COROUTINES ? CoroutineResumeMode::kBaseChained
+                                      : CoroutineResumeMode::kCorralFifo) {}
+
+Executor::Executor(std::string thread_name, CoroutineResumeMode mode)
+    : thread_name_(std::move(thread_name))
+#if BASE_ENABLE_COROUTINES
+      ,
+      resume_mode_(mode)
+#endif
+{
+  if (mode != CoroutineResumeMode::kCorralFifo &&
+      mode != CoroutineResumeMode::kBaseChained) {
+    throw std::invalid_argument("invalid coroutine resume mode");
+  }
+#if !BASE_ENABLE_COROUTINES
+  if (mode == CoroutineResumeMode::kBaseChained) {
+    throw std::invalid_argument("base was built without coroutines");
+  }
+#endif
   auto created = CreateEventLoop();
   if (!created.ok()) {
     throw std::runtime_error(created.status().ToString());
@@ -110,8 +129,13 @@ std::exception_ptr Executor::Drive(void (*entry)(void*), void* context) {
       throw std::runtime_error(bound.ToString());
     }
 #if BASE_ENABLE_COROUTINES
-    owned_spawn_scope = std::make_unique<coro::SpawnScope>(*owned_loop);
+    owned_spawn_scope.reset(new coro::SpawnScope(*owned_loop, resume_mode_));
     spawn_scope_ = owned_spawn_scope.get();
+    LOGI("Executor '{}' ({}) coroutine resume mode={}, bound={}", thread_name_,
+         static_cast<const void*>(this),
+         resume_mode_ == CoroutineResumeMode::kBaseChained ? "base_chained"
+                                                           : "corral_fifo",
+         spawn_scope_->resume_policy_.has_value());
 #endif
     if (entry) {
       auto task = owned_loop->PostTask([entry, context] { entry(context); });

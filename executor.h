@@ -14,6 +14,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "base/coroutine/resume_mode.h"
 #include "base/event_loop.h"
 
 #if BASE_ENABLE_COROUTINES
@@ -42,7 +43,11 @@ class Executor final {
   // Optional UTF-8 diagnostic name. Empty preserves the thread's OS name.
   // Run names the caller; Start names only the worker. Naming
   // is best effort and subject to OS limits. The original name is not restored.
+  // Defaults to kBaseChained with coroutine support, kCorralFifo otherwise.
   explicit Executor(std::string thread_name = {});
+  // The mode is fixed at construction. Explicit kBaseChained requires
+  // coroutine support and throws std::invalid_argument without it.
+  Executor(std::string thread_name, CoroutineResumeMode mode);
   // Requests Shutdown and joins the worker. Queued work is not implicitly
   // drained: use Stop followed by Join if every accepted Post must execute.
   // For current-thread mode, let Run return before destruction.
@@ -262,6 +267,10 @@ class Executor final {
  private:
   inline static thread_local Executor* current_ = nullptr;
   const std::string thread_name_;
+#if BASE_ENABLE_COROUTINES
+  friend class coro::SpawnScopeTestPeer;
+  const CoroutineResumeMode resume_mode_;
+#endif
   std::thread worker_;
   mutable std::mutex mutex_;
   std::condition_variable changed_;

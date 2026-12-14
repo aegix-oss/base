@@ -25,6 +25,7 @@ foreach(name IN ITEMS
     event_loop_lifecycle
     execution
     executor
+    executor_resume_mode
     executor_stability
     native_queue
     socket
@@ -55,6 +56,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     BASE_UDP_TEST_MMSG_LATE_FAILURE=1)
 endif()
 if(BASE_ENABLE_COROUTINES)
+  add_base_test(base_coroutine_resume_policy coroutine_resume_policy 30)
+  add_executable(base_coroutine_resume_stress_test coroutine_resume_stress_test.cc)
+  target_link_libraries(base_coroutine_resume_stress_test PRIVATE base::base)
+  set_target_properties(base_coroutine_resume_stress_test PROPERTIES FOLDER "base/tests")
+  foreach(mode IN ITEMS corral_fifo base_chained mixed)
+    add_test(NAME base_resume_quick_${mode}
+      COMMAND base_coroutine_resume_stress_test
+        --mode=${mode} --scenario=quick --seed=314159 --producers=8 --seconds=60)
+    set_tests_properties(base_resume_quick_${mode} PROPERTIES TIMEOUT 120 LABELS "stress")
+  endforeach()
   add_base_test(base_coroutine coroutine 30)
   add_base_test(base_coroutine_timer coroutine_timer 30)
   add_base_test(base_coroutine_finally coroutine_finally 30)

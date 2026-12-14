@@ -1,8 +1,8 @@
 # corral integration
 
 `base::Executor` owns the EventLoop and thread. corral owns coroutine frames,
-child task relationships, cancellation propagation and combiners. The adapter
-does not modify corral or introduce completion tokens.
+child task relationships, cancellation propagation and combiners. Build-time
+patches apply to a private copy of the headers. The checkout stays unchanged.
 
 ## Build
 
@@ -34,6 +34,10 @@ growth as unlikely.
 On Android armeabi-v7a, `0005-corral_android_executor_result.patch` also
 keeps the executor pointer load inside `await_resume()` so Clang reads
 it before reusing the awaiter's storage for another coroutine local.
+All coroutine builds then apply `0006-corral_resume_policy.patch` and publish
+[resume_policy.h](resume_policy.h) as `corral/detail/ResumePolicy.h`.
+Rebuild the library and all consumers together when upgrading. The layout of
+both executors changes. Do not mix generated headers from different builds.
 
 CMake works on temporary copies of the selected headers in the build
 directory. It skips each patch that passes `git apply --reverse --check`.
@@ -44,6 +48,35 @@ After applying the patches, CMake publishes the headers under `corral-frames/`
 and copies [frame_cache.h](frame_cache.h) to `corral/detail/FrameCache.h`.
 It removes the temporary inputs during configuration. Keep `corral-frames/`
 for incremental builds and targets that include the public coroutine headers.
+
+## Choosing how tasks resume
+
+```cpp
+using Mode = base::CoroutineResumeMode;
+base::Executor ordinary("control");  // Chained when coroutine support is on.
+base::Executor queued("queued", Mode::kCorralFifo);
+base::Executor network("network", Mode::kBaseChained);
+```
+
+With coroutine support enabled, both the no-argument and name-only constructors
+select `kBaseChained`. Pass `kCorralFifo` explicitly to use the original ready
+queue without a policy. With coroutine support disabled, both constructors
+default to FIFO and explicit chaining throws `std::invalid_argument`.
+The mode is fixed at construction, including before Start/Run and during shutdown.
+
+On the loop thread, after Bind and before opening admission, SpawnScope binds
+its own optional policy to its nursery. Binding failure aborts startup.
+Only the outer main drain can accept a ready promise into an empty slot with
+an empty FIFO. A pending slot precedes subsequent queued callbacks. A nested
+main drain can consume it, while a capture drain only consumes its temporary
+queue. Other submissions retain the original runSoon path. Cross-executor
+wakeups remember the queue that actually received them, including captures.
+The policy borrows each frame until consumption, clears the slot before
+resuming, and outlives nursery teardown. A root failure stops new offers
+without dropping the pending step or changing the executor's mode.
+
+To return to FIFO, construct a new executor with `kCorralFifo`, direct new work
+to it and close the old executor using its original lifecycle contract.
 
 ## APIs
 
@@ -183,6 +216,29 @@ provided. Executor already drives that loop, so a second/nested driver would
 violate EventLoop's ownership contract.
 
 ## Validation
+
+`base_executor_resume_mode` runs with coroutine support on and off.
+`base_coroutine_resume_policy` checks FIFO, cancellation after readiness,
+capture, nested drains, isolation, retirement and the Windows backends.
+The existing coroutine, timer, cleanup and coroutine socket cases run in
+both modes. CTest's `stress` label selects the three 60-second smoke tests.
+For a separate lifecycle or long-running job, run the built test directly.
+
+```text
+base_coroutine_resume_stress_test --mode=mixed --scenario=shutdown --iterations=1000
+base_coroutine_resume_stress_test --mode=mixed --scenario=soak --seconds=7200 --seed=314159 --producers=8
+```
+
+The base I/O and extra benchmarks accept `--resume-mode=corral_fifo` or
+`--resume-mode=base_chained` alongside the original positional arguments.
+The I/O runner forwards this option only to base. For the four-way
+`await_task` diagnostic, point `resume_compare.py` at two Release binary
+directories. The baseline must contain the pre-change base and single-runner
+Boost executables. Both candidate modes use the same executable.
+
+```text
+python benchmarks/io_compare/resume_compare.py --baseline OLD_BIN --candidate NEW_BIN --out paired.jsonl
+```
 
 `tests/coroutine_test.cc` covers task results and capture lifetime, timer
 deadlines, yielding, combiners, nursery startup/join, same-batch timer

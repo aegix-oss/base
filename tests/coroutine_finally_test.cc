@@ -5,8 +5,8 @@ namespace coro = base::coro;
 #include "base/executor.h"
 #include "base/tests/test_support.h"
 
-int main() {
-  base::Executor executor;
+void CheckCleanup(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   int cleaned = 0;
   executor.Run([&]() -> coro::Task<void> {
     for (int i = 0; i < 1000; ++i) {
@@ -20,4 +20,9 @@ int main() {
     executor.Stop();
   });
   REQUIRE(cleaned == 1000);
+}
+
+int main() {
+  CheckCleanup(base::CoroutineResumeMode::kCorralFifo);
+  CheckCleanup(base::CoroutineResumeMode::kBaseChained);
 }

@@ -701,8 +701,8 @@ void ReceiveMetadata(int family) {
 }
 
 #if BASE_ENABLE_COROUTINES
-void CoroutineReceiveSlots() {
-  base::Executor executor;
+void CoroutineReceiveSlots(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool done = false;
   executor.Run([&]() -> coro::Task<void> {
     base::SocketOptions options;
@@ -754,8 +754,8 @@ void CoroutineReceiveSlots() {
   REQUIRE(done);
 }
 
-void CoroutineOperations() {
-  base::Executor executor;
+void CoroutineOperations(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool done = false;
   size_t completed = 0, observed_at = 0;
   bool serviced = false;
@@ -820,8 +820,8 @@ void CoroutineOperations() {
   REQUIRE(done);
 }
 
-void CancellationClosesSocket() {
-  base::Executor executor;
+void CancellationClosesSocket(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool cleaned = false;
   executor.Run([&]() -> coro::Task<void> {
     co_await coro::anyOf(
@@ -842,8 +842,8 @@ void CancellationClosesSocket() {
   REQUIRE(cleaned);
 }
 
-void ExecutorShutdownDrains() {
-  base::Executor executor;
+void ExecutorShutdownDrains(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool cleaned = false;
   executor.Run([&]() -> coro::Task<void> {
     auto socket = Open(executor, AF_INET);
@@ -863,8 +863,8 @@ void ExecutorShutdownDrains() {
   REQUIRE(cleaned);
 }
 
-void MixedOperations() {
-  base::Executor executor;
+void MixedOperations(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool done = false;
   executor.Run([&]() -> coro::Task<void> {
     auto socket = Open(executor, AF_INET);
@@ -992,16 +992,19 @@ int main() {
   ReceiveMetadata(AF_INET);
   ReceiveMetadata(AF_INET6);
 #if BASE_ENABLE_COROUTINES
-  std::cout << "Coroutine receive slots" << std::endl;
-  CoroutineReceiveSlots();
-  std::cout << "Coroutine operations" << std::endl;
-  CoroutineOperations();
-  std::cout << "Coroutine cancellation" << std::endl;
-  CancellationClosesSocket();
-  std::cout << "Executor shutdown" << std::endl;
-  ExecutorShutdownDrains();
-  std::cout << "Mixed operations" << std::endl;
-  MixedOperations();
+  for (auto mode : {base::CoroutineResumeMode::kCorralFifo,
+                    base::CoroutineResumeMode::kBaseChained}) {
+    std::cout << "Coroutine receive slots" << std::endl;
+    CoroutineReceiveSlots(mode);
+    std::cout << "Coroutine operations" << std::endl;
+    CoroutineOperations(mode);
+    std::cout << "Coroutine cancellation" << std::endl;
+    CancellationClosesSocket(mode);
+    std::cout << "Executor shutdown" << std::endl;
+    ExecutorShutdownDrains(mode);
+    std::cout << "Mixed operations" << std::endl;
+    MixedOperations(mode);
+  }
 #endif
   std::cout << "UDP socket tests passed\n";
 }

@@ -355,8 +355,8 @@ void ConcurrentConnections() {
 }
 
 #if BASE_ENABLE_COROUTINES
-void CoroutineOperations() {
-  base::Executor executor;
+void CoroutineOperations(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool done = false;
   executor.Run([&]() -> coro::Task<void> {
     base::SocketOptions options;
@@ -453,8 +453,8 @@ void CoroutineOperations() {
   REQUIRE(done);
 }
 
-void ShutdownCancelsAccept() {
-  base::Executor executor;
+void ShutdownCancelsAccept(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool drained = false;
   executor.Run([&]() -> coro::Task<void> {
     auto opened = base::TcpSocket::Open(executor);
@@ -504,8 +504,11 @@ int main(int argc, char**) {
   ConcurrentConnections();
 #if BASE_ENABLE_COROUTINES
   std::cout << "TCP coroutine operations" << std::endl;
-  CoroutineOperations();
-  ShutdownCancelsAccept();
+  for (auto mode : {base::CoroutineResumeMode::kCorralFifo,
+                    base::CoroutineResumeMode::kBaseChained}) {
+    CoroutineOperations(mode);
+    ShutdownCancelsAccept(mode);
+  }
 #endif
   std::cout << "TCP socket tests passed" << std::endl;
 }

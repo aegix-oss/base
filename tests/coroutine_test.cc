@@ -72,8 +72,8 @@ coro::Task<void> CheckReadyQueue() {
   REQUIRE(result == 42);
 }
 
-void Basics(bool current_thread) {
-  base::Executor executor;
+void Basics(base::CoroutineResumeMode mode, bool current_thread) {
+  base::Executor executor("", mode);
   std::vector<int> order;
   bool done = false;
   const auto caller = std::this_thread::get_id();
@@ -147,8 +147,8 @@ coro::Task<void> LongWait(base::Executor& executor,
   continued = true;
 }
 
-void Combiners() {
-  base::Executor executor;
+void Combiners(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   bool destroyed = false, continued = false, done = false;
   int children = 0;
   executor.Run([&]() -> coro::Task<void> {
@@ -193,8 +193,8 @@ void Combiners() {
   REQUIRE(done && children == 2);
 }
 
-void Cancellation() {
-  base::Executor executor;
+void Cancellation(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   executor.Start();
   bool destroyed = false, continued = false;
   std::promise<void> entered;
@@ -210,7 +210,7 @@ void Cancellation() {
   executor.Join();
   REQUIRE(destroyed && !continued);
 
-  base::Executor yielding;
+  base::Executor yielding("", mode);
   destroyed = false;
   yielding.Run([&]() -> coro::Task<void> {
     OnExit guard{yielding, destroyed};
@@ -241,8 +241,8 @@ struct AsyncCancel {
   void await_resume() const noexcept {}
 };
 
-void AsyncShutdown() {
-  base::Executor executor;
+void AsyncShutdown(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   executor.Start();
   std::promise<void> entered, blocked, release;
   auto ready = entered.get_future();
@@ -273,8 +273,8 @@ void AsyncShutdown() {
   REQUIRE(destroyed && !continued && !victim);
 }
 
-void Exceptions(bool current_thread) {
-  base::Executor executor;
+void Exceptions(base::CoroutineResumeMode mode, bool current_thread) {
+  base::Executor executor("", mode);
   bool destroyed = false, continued = false;
   auto entry = [&] {
     executor.Spawn(LongWait, std::ref(executor), std::ref(destroyed),
@@ -298,8 +298,8 @@ void Exceptions(bool current_thread) {
   REQUIRE(destroyed && !continued);
 }
 
-void Boundaries() {
-  base::Executor executor;
+void Boundaries(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   LogicError([&] { (void)executor.Yield(); });
   LogicError([&] { (void)executor.WaitFor(TimeDelta::Zero()); });
   LogicError([&] { (void)executor.WaitUntil(base::Timestamp::Infinite()); });
@@ -309,7 +309,7 @@ void Boundaries() {
   executor.Stop();
   executor.Join();
 
-  base::Executor cancelled;
+  base::Executor cancelled("", mode);
   auto value = std::make_shared<int>(1);
   std::weak_ptr<int> weak = value;
   DebugSubmissionRejected(
@@ -319,8 +319,8 @@ void Boundaries() {
   REQUIRE(weak.expired());
 }
 
-void ConcurrentSpawnThenStop() {
-  base::Executor executor;
+void ConcurrentSpawnThenStop(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   executor.Start();
   std::atomic<int> accepted{0};
   int completed = 0;
@@ -370,11 +370,11 @@ coro::Task<void> CurrentWork() {
   REQUIRE(base::Executor::Current() == &executor);
 }
 
-void CurrentWithoutArguments() {
+void CurrentWithoutArguments(base::CoroutineResumeMode mode) {
   REQUIRE(base::Executor::Current() == nullptr);
   LogicError([] { base::this_coro::executor.await_resume(); });
   for (bool current_thread : {true, false}) {
-    base::Executor executor;
+    base::Executor executor("", mode);
     if (current_thread) {
       executor.Run([&]() -> coro::Task<void> {
         co_await CurrentWork();
@@ -389,7 +389,7 @@ void CurrentWithoutArguments() {
     REQUIRE(base::Executor::Current() == nullptr);
   }
 
-  base::Executor first, second;
+  base::Executor first("", mode), second;
   first.Start();
   second.Start();
   for (auto* expected : {&first, &second}) {
@@ -414,8 +414,8 @@ coro::Task<void> QueuedYield(base::Executor& executor,
   continued = true;
 }
 
-void CancelQueuedYield() {
-  base::Executor executor;
+void CancelQueuedYield(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
   executor.Run([&]() -> coro::Task<void> {
     for (int i = 0; i != 64; ++i) {
       bool destroyed = false, continued = false;
@@ -474,15 +474,18 @@ void FrameAllocationLifetime() {
 
 int main() {
   FrameAllocationLifetime();
-  CancelQueuedYield();
-  CurrentWithoutArguments();
-  Basics(true);
-  Basics(false);
-  Combiners();
-  Cancellation();
-  AsyncShutdown();
-  Exceptions(true);
-  Exceptions(false);
-  Boundaries();
-  ConcurrentSpawnThenStop();
+  for (auto mode : {base::CoroutineResumeMode::kCorralFifo,
+                    base::CoroutineResumeMode::kBaseChained}) {
+    CancelQueuedYield(mode);
+    CurrentWithoutArguments(mode);
+    Basics(mode, true);
+    Basics(mode, false);
+    Combiners(mode);
+    Cancellation(mode);
+    AsyncShutdown(mode);
+    Exceptions(mode, true);
+    Exceptions(mode, false);
+    Boundaries(mode);
+    ConcurrentSpawnThenStop(mode);
+  }
 }

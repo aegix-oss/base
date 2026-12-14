@@ -33,6 +33,9 @@ function(base_prepare_corral_headers source_dir include_dir)
   if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a")
     list(APPEND patches 0005-corral_android_executor_result.patch)
   endif()
+  list(APPEND patches 0006-corral_resume_policy.patch)
+  list(APPEND headers Executor.h)
+  list(REMOVE_DUPLICATES headers)
 
   # Normalize patch inputs to LF, including in offline builds.
   # Never apply patches to the checkout or to the published include directory.
@@ -94,6 +97,8 @@ function(base_prepare_corral_headers source_dir include_dir)
   file(REMOVE ${inputs})
   configure_file("${CMAKE_CURRENT_SOURCE_DIR}/coroutine/frame_cache.h"
                  "${include_dir}/corral/detail/FrameCache.h" COPYONLY)
+  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/coroutine/resume_policy.h"
+                 "${include_dir}/corral/detail/ResumePolicy.h" COPYONLY)
 endfunction()
 
 set(base_corral_include_dir "${CMAKE_CURRENT_BINARY_DIR}/corral-frames")
