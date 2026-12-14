@@ -95,7 +95,9 @@ Socket 的创建与操作在所属 Executor 线程完成，跨线程时通过 `P
 
 ## 编译与运行
 
-在 `base` 仓库根目录执行以下命令。需要 CMake 3.19 或更高版本、启用异常的 C++20 编译器，以及提供 `std::format` 的标准库。`BASE_ENABLE_COROUTINES` 默认开启，首次配置需要 Git 和网络，由 [cmake/corral.cmake](cmake/corral.cmake) 下载固定版本的 corral 到 `coroutine/corral/`。设置 `-DBASE_ENABLE_COROUTINES=OFF` 后不下载 corral，也不提供协程 API。离线构建可传入 `-DFETCHCONTENT_SOURCE_DIR_BASE_CORRAL=/path/to/corral` 指定已有上游仓库目录。标准库缺少 `std::format` 时，可安装 fmt 的 CMake 包并设置 `-DBASE_USE_FMT=ON`。测试、示例和微基准（`BASE_BUILD_BENCHMARKS`）默认关闭。
+在 `base` 仓库根目录执行以下命令。需要 CMake 3.19 或更高版本、启用异常的 C++20 编译器，以及提供 `std::format` 的标准库。标准库缺少 `std::format` 时，可安装 fmt 的 CMake 包并设置 `-DBASE_USE_FMT=ON`。测试、示例和微基准（`BASE_BUILD_BENCHMARKS`）默认关闭。
+
+`BASE_ENABLE_COROUTINES` 默认开启。首次配置时，[cmake/corral.cmake](cmake/corral.cmake) 会联网下载固定版本的 corral 到 `coroutine/corral/`。离线构建可传入 `-DFETCHCONTENT_SOURCE_DIR_BASE_CORRAL=/path/to/corral` 指定已有的源码目录。两种方式都需要 Git 来检查[补丁](coroutine/README.md#patches)，并将缺少的补丁应用到构建目录中的头文件副本。设置 `-DBASE_ENABLE_COROUTINES=OFF` 后会跳过 corral，也不提供协程 API。
 
 ### API 说明
 

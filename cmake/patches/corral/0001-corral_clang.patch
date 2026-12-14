@@ -1,0 +1,22 @@
+Clang: obscure the synthesized coroutine frame pointer at the ABI boundary
+
+Clang ThinLTO on Android ARMv7 can miscompile cancellation through a proxy
+frame. The empty asm preserves the pointer without a memory fence. See
+tests/coroutine_timer_test.cc.
+
+diff --git a/corral/detail/ABI.h b/corral/detail/ABI.h
+--- a/corral/detail/ABI.h
++++ b/corral/detail/ABI.h
+@@ -56,7 +56,11 @@
+         return reinterpret_cast<CoroutineFrame*>(h.address());
+     }
+
+-    Handle toHandle() & { return Handle::from_address(this); }
++    Handle toHandle() & {
++        auto* frame = this;
++        __asm__("" : "+r"(frame));
++        return Handle::from_address(frame);
++    }
+ };
+
+ } // namespace corral::detail

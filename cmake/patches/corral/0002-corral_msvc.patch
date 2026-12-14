@@ -1,0 +1,27 @@
+MSVC: keep the final-suspend continuation off the completed frame
+
+MSVC 19.44 can store the return value of await_suspend in a frame that the
+parent continuation has already destroyed. Keep the temporary on the call
+stack. See tests/coroutine_finally_test.cc.
+
+diff --git a/corral/detail/Promise.h b/corral/detail/Promise.h
+--- a/corral/detail/Promise.h
++++ b/corral/detail/Promise.h
+@@ -395,7 +395,15 @@
+     class FinalSuspendProxy : public std::suspend_always {
+       public:
+         template <class Promise>
+-        Handle await_suspend(CoroutineHandle<Promise> h) noexcept {
+-            return h.promise().hookFinalSuspend();
++        void await_suspend(CoroutineHandle<Promise> h) noexcept {
++            finish(h.promise());
++        }
++
++      private:
++        // Keep the return-value temporary on the C++ call stack, not in the
++        // coroutine frame which the continuation is allowed to destroy.
++        __declspec(noinline) static void finish(BasePromise& promise) noexcept {
++            auto next = promise.hookFinalSuspend();
++            next.resume();
+         }
+     };

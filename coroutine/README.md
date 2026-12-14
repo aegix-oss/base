@@ -20,6 +20,24 @@ the coroutine sources, and neither Executor nor Timer declares coroutine APIs.
 The public target supplies the feature macro as 1 or 0. Do not change it
 independently in an application: it also affects Executor's class layout.
 
+## Patches
+
+With coroutines enabled, CMake requires Git even for offline builds.
+[corral.cmake](../cmake/corral.cmake) selects the numbered
+[patches](../cmake/patches/corral) in order. Clang and AppleClang use
+`0001-corral_clang.patch` except in MSVC mode. MSVC uses
+`0002-corral_msvc.patch`. All compilers use `0003-corral_frame_cache.patch`.
+
+CMake works on temporary copies of `ABI.h` and `Promise.h` in the build
+directory. It skips each patch that passes `git apply --reverse --check`.
+If a remaining patch fails, configuration stops before publishing any headers.
+The upstream checkout stays unchanged.
+
+After applying the patches, CMake publishes the headers under `corral-frames/`
+and copies [frame_cache.h](frame_cache.h) to `corral/detail/FrameCache.h`.
+It removes the temporary inputs during configuration. Keep `corral-frames/`
+for incremental builds and targets that include the public coroutine headers.
+
 ## APIs
 
 Include `base/coroutine/coroutine.h` for the public `base::coro` names.

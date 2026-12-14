@@ -95,7 +95,9 @@ The [complete DNS example](examples/dns_example.cc) includes creation, error han
 
 ## Build and run
 
-Run the following commands from the root of the `base` repository. You need CMake 3.19 or later, C++20 with exceptions enabled, and a standard library providing `std::format`. `BASE_ENABLE_COROUTINES` defaults to ON: [cmake/corral.cmake](cmake/corral.cmake) fetches a pinned corral revision into `coroutine/corral/`, requiring Git and network access on initial configuration. Set `-DBASE_ENABLE_COROUTINES=OFF` to disable fetching and omit the coroutine APIs. For offline builds, set `-DFETCHCONTENT_SOURCE_DIR_BASE_CORRAL=/path/to/corral` to an existing upstream checkout. If your standard library lacks `std::format`, use `-DBASE_USE_FMT=ON` with an installed fmt CMake package. Tests, examples and microbenchmarks (`BASE_BUILD_BENCHMARKS`) are off by default.
+Run the following commands from the root of the `base` repository. You need CMake 3.19 or later, C++20 with exceptions enabled, and a standard library providing `std::format`. If your standard library lacks `std::format`, use `-DBASE_USE_FMT=ON` with an installed fmt CMake package. Tests, examples and microbenchmarks (`BASE_BUILD_BENCHMARKS`) are off by default.
+
+`BASE_ENABLE_COROUTINES` defaults to `ON`. [cmake/corral.cmake](cmake/corral.cmake) fetches a pinned corral revision into `coroutine/corral/` on first configuration. For offline builds, set `-DFETCHCONTENT_SOURCE_DIR_BASE_CORRAL=/path/to/corral` to an existing checkout. Both modes require Git to check and apply [patches](coroutine/README.md#patches) to copies of the headers in the build directory. Set `-DBASE_ENABLE_COROUTINES=OFF` to skip corral and omit the coroutine APIs.
 
 ### API notes
 

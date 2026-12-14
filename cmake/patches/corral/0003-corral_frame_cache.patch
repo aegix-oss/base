@@ -1,0 +1,28 @@
+Use the base frame cache for coroutine promise allocation
+
+Only raw frame storage is recycled. The build provides FrameCache.h from
+coroutine/frame_cache.h. Apply after any compiler-specific promise fix.
+
+diff --git a/corral/detail/Promise.h b/corral/detail/Promise.h
+--- a/corral/detail/Promise.h
++++ b/corral/detail/Promise.h
+@@ -32,6 +32,7 @@
+ #include "../defs.h"
+ #include "../utility.h"
+ #include "ABI.h"
++#include "FrameCache.h"
+ #include "IntrusiveList.h"
+ #include "ScopeGuard.h"
+ #include "frames.h"
+@@ -85,6 +86,11 @@
+ /// The promise type for a corral coroutine. (Promise<T> adds the parts
+ /// that depend on the task's return type.)
+ class BasePromise : private TaskFrame, public IntrusiveListItem<BasePromise> {
++  public:
++    static void* operator new(std::size_t size) { return FrameCache::allocate(size); }
++    static void operator delete(void* p, std::size_t size) noexcept { FrameCache::deallocate(p, size); }
++  private:
++
+     /// Type-erased cancellation related portion of awaiter interface.
+     /// This captures how to cancel an awaiter the task is waiting
+     /// on, if any; otherwise its storage may be reused for denoting
