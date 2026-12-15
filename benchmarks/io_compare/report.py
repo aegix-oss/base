@@ -49,11 +49,14 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--summary-output", help="optional path for the machine-readable summary")
     parser.add_argument("--allow-partial", action="store_true")
+    parser.add_argument("--platforms", nargs="+", default=PLATFORMS,
+                        help="separate platform/compiler IDs as passed to run.py")
     parser.add_argument("--observations", help="optional interpretation to insert before the detailed methods")
     args = parser.parse_args()
     root = Path(args.root)
     records = []
-    for platform in PLATFORMS:
+    routes = {}
+    for platform in args.platforms:
         source = root / (platform + "-formal") / "results.jsonl"
         if not source.exists():
             if args.allow_partial:
@@ -77,6 +80,9 @@ def main():
             if record["case"] in ["timer", "delay"] and len(record["lateness_us"]) != sum(s["operations"] for s in samples):
                 raise ValueError("timer error and operation counts differ")
             if record["case"].startswith(("udp_", "tcp_")):
+                route = record.get("network")
+                if routes.setdefault(platform, route) != route:
+                    raise ValueError(f"network endpoints changed for {platform}")
                 mbps = sum(s["bytes"] for s in samples) * 8 / (sum(s["wall_ms"] for s in samples) * 1000)
                 fps = sum(s["frames"] for s in samples) * 1000 / sum(s["wall_ms"] for s in samples)
                 if not 9.9 <= mbps <= 10.1 or not 59.4 <= fps <= 60.6:
@@ -84,6 +90,9 @@ def main():
                 if record.get("peer", {}).get("bytes") != 28750000:
                     raise ValueError("missing full peer payload validation")
             records.append(record)
+    two_hosts = any(routes.values())
+    if two_hosts and not all(routes.values()):
+        raise ValueError("cannot combine legacy loopback and two-host results")
     lines = ["# base、Boost.Asio 与 standalone Asio 多平台 CPU 对比",
              "", "测试日期：2026-12-12。此文件集中列出全部 case，回调和协程分别统计。", "",
              "## 1. 测试范围与统计口径", "",
@@ -121,6 +130,16 @@ def main():
              "| macOS 15.2 / M1 Pro | arm64 / AppleClang 16，Release | getrusage(RUSAGE_SELF) |", "",
              "所有目标使用 C++20。Windows 为 /O2 /Ob2 /MD；Linux 为 -O3、Cortex-A7/NEON/hard-float，静态链接 libstdc++/libgcc；Android 为 armeabi-v7a、API 31、c++_static；macOS 为 -O3、arm64。Android 最初使用的 NDK 26 在编译参考库时出现编译器内部错误，最终三套库统一使用 NDK 27.3，未通过关闭优化绕过。", "",
              "依赖版本与来源：[Boost 1.93.0](https://www.boost.org/releases/1.93.0/)、[Asio 1.38.2](https://github.com/chriskohlhoff/asio/tree/asio-1-38-2)。源码、依赖及可执行文件校验值随原始结果保存。", ""]
+    if two_hosts:
+        # The historical header describes a frozen four-host loopback campaign.
+        # Never attribute its hardware, date or source archive to fresh runs.
+        lines = [lines[0], "", "## 1. 双机实网测试", "",
+                 f"共 {len(records)} 次有效运行。TCP 和 UDP 使用独立设备收发，"
+                 "目标流量为 10 Mbps、60 fps。每次运行采集十个窗口。",
+                 "CPU 成本仅统计被测进程。Windows 低负载时优先查看每 MiB 周期数。",
+                 "", "## 2. 测试设备", "",
+                 "| 平台 | 被测端 IPv4 | 流量端 IPv4 |", "|---|---|---|",
+                 *(f"| {p} | {r['target']} | {r['peer']} |" for p, r in routes.items()), ""]
     if args.observations:
         lines[4:4] = [Path(args.observations).read_text(encoding="utf-8"), ""]
     section = 3
@@ -140,7 +159,7 @@ def main():
                     label += f"，{period} ms"
                 lines += [f"### {label}", ""]
                 groups = []
-                for platform in PLATFORMS:
+                for platform in args.platforms:
                     for library in (["base"] if case == "delay" else LIBRARIES):
                         runs = [r for r in subset if r["platform"] == platform and r["library"] == library]
                         if not runs and args.allow_partial:
@@ -190,13 +209,19 @@ def main():
                             "cycles_unit_avg": statistics.fmean(s["cycles"] / unit_count(s) for s in r["samples"])
                         } for r in subset if r["platform"] == p and r["library"] == l]}
                 lines.append("")
-    lines += [f"## {section}. 复现与原始记录", "",
+    legacy_sources = [f"## {section}. 复现与原始记录", "",
               "基准实现与运行说明：[benchmarks/io_compare](../benchmarks/io_compare/README.md)。",
               "原始结果、构建说明和摘要位于 [validation/io-cpu-20261212](validation/io-cpu-20261212/)。不同模式、周期、方向的数据未合并成一个分位数。", "",
               "- [Windows 原始样本](validation/io-cpu-20261212/windows-results.jsonl.gz)、[Linux 原始样本](validation/io-cpu-20261212/linux-results.jsonl.gz)、[Android 原始样本](validation/io-cpu-20261212/android-results.jsonl.gz)、[macOS 原始样本](validation/io-cpu-20261212/macos-results.jsonl.gz)。",
               "- [完整性校验](validation/io-cpu-20261212/validation.json)、[分位数及每轮均值](validation/io-cpu-20261212/summary.json)、[平台构建条件](validation/io-cpu-20261212/environment.json)。",
               "- [冻结的编译源码](validation/io-cpu-20261212/frozen-compiled-source.tar.gz)、[源码 SHA-256](validation/io-cpu-20261212/compiled-source-sha256.json)、[依赖版本](validation/io-cpu-20261212/dependencies.json)。各平台 metadata 文件保存实际可执行文件 SHA-256。", "",
               "原始记录目录受仓库现有 .gitignore 规则忽略，保留在本地且未暂存；分享报告时需要一并带上该目录。为复现本轮结果，应使用冻结源码，不能直接用采样期间已发生后续修改的工作区替代。", ""]
+    if two_hosts:
+        lines += [f"## {section}. 复现与原始记录", "",
+                  "各平台结果目录下的 metadata.json 和 results.jsonl 保存测试参数和逐轮数据。",
+                  "参见[双机测试说明](../benchmarks/io_compare/README.md)。", ""]
+    else:
+        lines += legacy_sources
     Path(args.output).write_text("\n".join(lines), encoding="utf-8")
     summary_output = Path(args.summary_output) if args.summary_output else Path(args.output).with_suffix(".summary.json")
     summary_output.write_text(json.dumps(summary, indent=2), encoding="utf-8")

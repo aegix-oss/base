@@ -3,11 +3,13 @@
 
 #ifdef _WIN32
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #ifdef Yield
 #undef Yield
 #endif
 #else
+#include <arpa/inet.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #if defined(__linux__)
@@ -107,6 +109,15 @@ inline uint64_t CpuCycles() {
 #endif
 }
 
+inline in_addr UnicastAddress(const char* text) {
+  in_addr address{};
+  Require(inet_pton(AF_INET, text, &address) == 1, "expected an IPv4 address");
+  const auto first = ntohl(address.s_addr) >> 24;
+  Require(first && first != 127 && first < 224,
+          "network benchmarks require non-loopback unicast IPv4 addresses");
+  return address;
+}
+
 struct Options {
   std::string test;
   bool coroutine = false;
@@ -115,6 +126,8 @@ struct Options {
   int sample_ms = 2000;
   int warmup_ms = 2000;
   uint16_t port = 0;
+  in_addr local{};
+  in_addr remote{};
   bool peer_send = false;
 
   uint64_t Frames() const {
@@ -132,7 +145,16 @@ struct Options {
     if (argc > 4) options.samples = std::stoi(argv[4]);
     if (argc > 5) options.sample_ms = std::stoi(argv[5]);
     if (argc > 6) options.warmup_ms = std::stoi(argv[6]);
-    if (argc > 7) options.port = static_cast<uint16_t>(std::stoi(argv[7]));
+    if (options.test.starts_with("tcp_") || options.test.starts_with("udp_")) {
+      Require(argc == 10, "network arguments: port local_ipv4 remote_ipv4");
+      const auto port = std::stoi(argv[7]);
+      Require(port >= 0 && port <= 65535, "invalid port");
+      options.port = static_cast<uint16_t>(port);
+      options.local = UnicastAddress(argv[8]);
+      options.remote = UnicastAddress(argv[9]);
+      Require(options.local.s_addr != options.remote.s_addr,
+              "target and peer must run on different hosts");
+    }
     Require(options.samples > 0 && options.sample_ms >= 100 && options.warmup_ms >= 0,
             "invalid measurement size");
     return options;

@@ -29,10 +29,10 @@ struct OwnedSocket {
   ~OwnedSocket() { if (fd != kInvalid) Close(fd); }
 };
 
-sockaddr_in Address(uint16_t port) {
+sockaddr_in Address(in_addr host, uint16_t port) {
   sockaddr_in address{};
   address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_addr = host;
   address.sin_port = htons(port);
   return address;
 }
@@ -93,13 +93,12 @@ void Run(const Options& options) {
   OwnedSocket socket{::socket(AF_INET, udp ? SOCK_DGRAM : SOCK_STREAM, 0)};
   Require(socket.fd != kInvalid, "peer socket failed");
   Configure(socket.fd, !udp);
-  auto address = Address(options.port ? options.port : (udp ? 41302 : 0));
+  auto address = Address(sender ? options.remote : options.local,
+                         sender ? options.port : (udp ? 41302 : 0));
   if (sender) {
-    if (udp) {
-      auto source = Address(41301);
-      Require(bind(socket.fd, reinterpret_cast<sockaddr*>(&source), sizeof(source)) == 0,
-              "peer source bind failed");
-    }
+    auto source = Address(options.local, udp ? 41301 : 0);
+    Require(bind(socket.fd, reinterpret_cast<sockaddr*>(&source), sizeof(source)) == 0,
+            "peer source bind failed");
     if (!udp) Require(connect(socket.fd, reinterpret_cast<sockaddr*>(&address),
                               sizeof(address)) == 0, "peer connect failed");
   } else {

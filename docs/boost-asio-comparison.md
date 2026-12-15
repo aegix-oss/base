@@ -2,11 +2,39 @@
 
 [简体中文](boost-asio-comparison.zh-CN.md) · [Project home](../README.md) · [Benchmark guide](../benchmarks/io_compare/README.md) · [Results CSV](data/boost-asio-20261214.csv) · [Measurements and analysis scripts](data/boost-asio-20261214.zip)
 
-2026-12-14 · Current working tree · C++20 Release · Boost 1.93.0 · Single-threaded `io_context(1)`
+2026-12-14 · C++20 Release · Boost 1.93.0 · Single-threaded `io_context(1)`
+
+**All new TCP and UDP measurements use two hosts on a real network.** See the [two-host guide](../benchmarks/io_compare/README.md#run). Sections 1–7 preserve the original seven-build baseline with loopback networking. Two-host results are reported separately and excluded from the original win rate.
 
 **base won 98 of 140 CPU comparisons (70%).** Cross-thread submission, batch spawn and Yield beat Boost in every round on all platforms. Network receive and child awaits on several targets were the main gaps.
 
-## 1. Overall win rate
+## Two-host TCP and UDP receive
+
+**Fixed sender.** The same Mac sends to Windows x64 MSVC and Linux x86-64 GCC 14.3 (KVM) in separate runs. Each receiver compares the default `kBaseChained` with its own Boost.Asio `io_context(1)`. **Negative values mean lower CPU cost for base.** Each round uses two 2 s windows. Linux has four rounds per case. Windows has eight TCP rounds and fourteen UDP rounds per case, with the order rotated across rounds.
+
+| Receive | Windows x64 | Wins | Linux x86-64 GCC | Wins |
+| --- | ---: | ---: | ---: | ---: |
+| TCP callback | +4.64% | 2/8 | -0.19% | 2/4 |
+| TCP coroutine | 🔴 +10.64% | 4/8 | -0.52% | 1/4 |
+| UDP callback | +5.24% | 4/14 | -11.95% | 2/4 |
+| UDP coroutine | 🔴 +10.04% | 1/14 | -9.04% | 3/4 |
+
+**Cross-check with the two targets sending to one another.** Four rounds at 2 s per window and six rounds at 500 ms per window. Each column uses its own local Boost baseline.
+
+| Receive | Windows · 2 s | Windows · 500 ms | x86 GCC · 2 s | x86 GCC · 500 ms |
+| --- | ---: | ---: | ---: | ---: |
+| TCP callback | +4.26% | +3.66% | +5.64% | -11.17% |
+| TCP coroutine | 🔴 +11.66% | -0.39% | 🔴 +25.08% | +0.25% |
+| UDP callback | 🔴 +20.83% | 🔴 +24.40% | 🔴 +39.24% | 🔴 +21.98% |
+| UDP coroutine | +3.65% | -2.27% | +2.71% | 🔴 +43.46% |
+
+Each run warms up for 500 ms and pools two windows. The 10 Mbps, 60 fps workload checks the full payload and UDP sequence. Long runs require 9.9–10.1 Mbps, short runs 9.7–10.3 Mbps. The tables compare mean million cycles/s on Windows and mean single-core utilization on Linux. [Per-round CPU, bytes and rates](data/boost-asio-lan-receive-20261214.csv).
+
+**With the Mac sending, Linux TCP means are within 1% of Boost and UDP costs are 9.04%–11.95% lower.** Windows coroutine receives cost 10.64% more for TCP and 10.04% more for UDP. UDP coroutine receive won only one of fourteen rounds and remains the first priority. Results varied with the sender, particularly for Linux UDP callbacks. Network paths and host load also varied. Runs with UDP validation failures or out-of-range traffic were repeated. These numbers measure CPU cost for complete delivery and cannot establish packet loss rates.
+
+On Windows, eligible reads run after the IOCP dispatch guard retires. The new paths defer to the queue during shutdown, nested dispatch or pending pump work. Native TCP requests [suppression of the implicit handle event](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setfilecompletionnotificationmodes). Plain UDP reads skip control-message setup. Linux x86-64 GCC reuses the single-datagram decoder when ancillary data is disabled. Its TCP and epoll dispatch paths are unchanged.
+
+## 1. Original baseline win rate
 
 Five platforms produced seven builds with 20 cases each. Both Linux targets ran GCC and Clang separately. Lower mean CPU cost wins a case. Application savings depend on the workload mix.
 
@@ -66,29 +94,28 @@ Mean CPU cost was lower in 37 of 42 cases. P95 absolute error was smaller in 34.
 
 **The x86 1 ms results are specific to this guest.** Over two 500 ms windows, base completed 990–1,063 callbacks and Boost completed 200–241. The table compares CPU usage over time. Different completion counts prevent an equal-work comparison. Both missed deadlines, as shown in the P95 table below.
 
-### TCP and UDP send
+### TCP / UDP across all platforms (historical loopback)
+
+This historical baseline compares CPU cost across seven builds at 10 Mbps over loopback. See [two-host TCP and UDP receive](#two-host-tcp-and-udp-receive) for the latest receive measurements.
+
+**Negative values mean base used less CPU than Boost.** In this table, 🟢 marks a reduction of at least 10% and 🔴 an increase of at least 10%.
 
 | Workload | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| TCP send · callback | +2.73% | 🔴 +25.23% | -16.83% | 🟢 -38.77% | -1.42% | -12.54% | 🟢 -21.61% |
+| TCP send · callback | +2.73% | 🔴 +25.23% | 🟢 -16.83% | 🟢 -38.77% | -1.42% | 🟢 -12.54% | 🟢 -21.61% |
 | TCP send · coroutine | -6.63% | +0.86% | -8.14% | 🔴 +14.19% | +1.31% | 🔴 +15.98% | +9.13% |
-| UDP send · callback | +1.67% | -5.13% | +6.94% | -8.53% | -2.97% | 🟢 -25.09% | +1.35% |
-| UDP send · coroutine | -4.06% | -7.48% | 🟢 -26.28% | -5.04% | -1.53% | -8.83% | +9.51% |
-
-Send cost less on average in 17 of 28 cases. Only three cost less in every round. Sunxi Clang callback TCP send was 25.23% higher, with higher costs in all three rounds.
-
-### TCP and UDP receive
-
-| Workload | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | TCP receive · callback | 🔴 +13.53% | +5.16% | 🔴 +15.79% | +4.13% | +0.38% | -8.10% | +4.48% |
 | TCP receive · coroutine | +0.60% | +0.70% | 🔴 +93.92% | 🟢 -22.98% | -0.91% | +7.67% | 🔴 +24.74% |
+| UDP send · callback | +1.67% | -5.13% | +6.94% | -8.53% | -2.97% | 🟢 -25.09% | +1.35% |
+| UDP send · coroutine | -4.06% | -7.48% | 🟢 -26.28% | -5.04% | -1.53% | -8.83% | +9.51% |
 | UDP receive · callback | +0.58% | +3.90% | 🔴 +40.95% | 🔴 +12.37% | +1.76% | 🟢 -21.33% | 🔴 +12.61% |
 | UDP receive · coroutine | -3.68% | +2.76% | -1.14% | -0.50% | +0.44% | 🟢 -42.53% | 🔴 +13.42% |
 
+Send cost less on average in 17 of 28 cases. Only three cost less in every round. Sunxi Clang callback TCP send was 25.23% higher, with higher costs in all three rounds.
+
 **Receive cost more than Boost in 20 of 28 cases.** On x86 GCC, coroutine TCP receive cost 93.92% more, about 0.96% versus 0.49% of one core over just three rounds. Windows cost 24.74% more, with higher costs in seven of nine rounds.
 
-The network tests used 10 Mbps loopback traffic. They measure CPU cost at a fixed traffic rate and do not establish peak throughput.
+CPU cost at a fixed traffic rate does not establish peak throughput.
 
 ## 4. Ratings and optimization priorities
 

@@ -65,7 +65,11 @@ struct TcpSocket::Platform {
   void Close() { socket->Close(); }
 
   void AfterCompletion() {
-    if (socket->closing_) {
+    if (socket->receive_ready_ && !socket->closing_ && !dispatching &&
+        !socket->pumping_ && !socket->pump_task_.IsPending()) {
+      // Pump may release the socket. Do not access the platform afterwards.
+      socket->Pump();
+    } else if (socket->closing_ || socket->receive_ready_) {
       socket->Notify();
     }
   }
@@ -101,6 +105,11 @@ Status TcpSocket::PlatformInitialize() {
       // No I/O has been submitted: choose readiness for the entire socket.
       completion_loop_ = nullptr;
       capabilities_.native_completion = false;
+    } else {
+      // Native TCP operations use IOCP exclusively. No waiter needs the
+      // implicit event on the socket handle. Failure leaves IOCP unchanged.
+      SetFileCompletionNotificationModes(reinterpret_cast<HANDLE>(fd_),
+                                         FILE_SKIP_SET_EVENT_ON_HANDLE);
     }
   }
   return {};

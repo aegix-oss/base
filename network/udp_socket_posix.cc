@@ -20,6 +20,15 @@
 
 namespace base {
 
+// Single-datagram decode only. Other platforms retain the generic decoder.
+#if BASE_LINUX_ARM32_GCC ||                                            \
+    (defined(__linux__) && defined(__x86_64__) && defined(__GNUC__) && \
+     !defined(__clang__) && !defined(__ANDROID__))
+#define BASE_UDP_PLAIN_DECODE 1
+#else
+#define BASE_UDP_PLAIN_DECODE 0
+#endif
+
 struct UdpSocket::Platform {
 #if defined(__linux__)
   bool plain_receive = false;
@@ -396,7 +405,7 @@ UdpSocket::IoResult UdpSocket::TryReceive() {
     // Old kernels may lack the syscall despite newer libc headers.
     n.batch.reset();
     capabilities_.native_batch_receive = false;
-#if BASE_LINUX_ARM32_GCC
+#if BASE_UDP_PLAIN_DECODE
     // A plain recvfrom may now reuse a slot previously filled by recvmmsg.
     storage_.packets.front() = {};
 #endif
@@ -632,7 +641,7 @@ Status UdpSocket::DecodeReceive(int error, size_t bytes) {
     return {};
   }
 #endif
-#if BASE_LINUX_ARM32_GCC
+#if BASE_UDP_PLAIN_DECODE
   if (platform_->plain_receive) {
     // recvfrom cannot deliver ancillary data or GRO segments. The bound
     // address is fixed, so only the peer, time and payload vary per read.

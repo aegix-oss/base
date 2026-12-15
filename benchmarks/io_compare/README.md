@@ -54,18 +54,45 @@ queue in a separate output directory. The peer, Boost and standalone Asio
 do not receive this option. Rebuild the base adapters before using this
 runner with older binaries.
 
+TCP and UDP require two machines on a real IPv4 network. Build the three
+adapters for the target and `io_compare_peer` for the other machine from
+the same checkout. Supply the IPs of the interfaces that carry the traffic.
+The SSH host may use a separate management address. Use a trusted test LAN
+with UDP 41301/41302 and ephemeral TCP ports reachable in both directions.
+Never use two interfaces on the same host, port forwarding, or a loopback
+alias. Run just one comparison at a time.
+
 ```sh
+# Native target, POSIX traffic generator with non-interactive SSH access.
 python3 base/benchmarks/io_compare/run.py \
   --bin build-io-compare/benchmarks/io_compare \
-  --out results-smoke --platform linux --smoke
-python3 base/benchmarks/io_compare/run.py \
-  --bin build-io-compare/benchmarks/io_compare \
+  --target-ip 192.168.1.20 --peer-ip 192.168.1.21 \
+  --peer-ssh bench@192.168.1.21 --peer-bin /opt/bench/io_compare_peer \
   --out results --platform linux
+
+# ADB target, traffic generator on the development host.
+python3 base/benchmarks/io_compare/run.py \
+  --adb adb --serial DEVICE --bin /data/local/tmp/bench \
+  --target-ip 192.168.1.22 --peer-ip 192.168.1.20 \
+  --peer-bin ./build-io-compare/benchmarks/io_compare/io_compare_peer \
+  --out results-smoke --platform android --smoke
 ```
 
-With Visual Studio, append `Release` to `--bin`. For an ADB target, push the four
-executables first, pass their remote directory as `--bin`, and add
-`--adb /path/to/adb --serial DEVICE`. `--out` remains on the host. A fresh output
+With Visual Studio, append `Release` to `--bin`. For an ADB target, push the three
+adapters first. The peer runs on the host unless `--peer-ssh` selects another
+machine. To reverse the roles, use `--target-ssh user@host` with a POSIX
+target directory in `--bin`, a local `--peer-bin` and no `--peer-ssh`.
+Use `--boost-single` with the additional `boost_single_io` build target for
+the published `io_context(1)` comparison. Filtered CPU-only runs such as
+`--filter timer` need no peer.
+For direct execution append `port local_ipv4 remote_ipv4` to the six case
+arguments. Start the receiver first with port 0, read its printed `LISTEN`
+port, then start the sender with that port and the IPs reversed.
+Both binaries require distinct non-loopback addresses. Rebuild both ends
+when upgrading from the earlier loopback fixture. Keep historical data
+separate, and use the same interface pair and peer for all libraries.
+
+`--out` remains on the host. A fresh output
 directory is required. The runner checks both process exit codes, complete
 sample counts, byte totals, and measured traffic. A failed run is not a result.
 
@@ -105,7 +132,7 @@ sample counts, byte totals, and measured traffic. A failed run is not a result.
   on the producer's stack or using half of an Apple ARM cache line can introduce false
   sharing whose cost changes with compiler stack layout. Rebuild every compared
   revision with this same fixture; keep earlier stack-state results separate.
-- Network uses IPv4 loopback and 10,000,000 application payload bits/s, 60
+- Network uses two hosts and 10,000,000 application payload bits/s, 60
   frames/s, repeating frame sizes of 20,833, 20,833, and 20,834 bytes. UDP splits frames
   into datagrams of at most 1200 bytes; the 16-byte verification header is
   included in that budget. UDP uses the same source/destination ports, 41301
@@ -180,21 +207,24 @@ child completion must not be generalized to every coroutine API.
 
 ## Report
 
-Place the four formal result directories under a common root, named
-`windows-formal`, `linux-formal`, `android-formal`, and `macos-formal`:
+Place each complete run under `results/<platform>-formal`. Pass each build
+ID to `run.py --platform` and list the same IDs when generating a report.
+The historical four-platform default remains available for archived runs.
 
 ```sh
 python3 base/benchmarks/io_compare/report.py \
   --root results \
+  --platforms windows sunxi-gcc sunxi-clang x86-gcc x86-clang android macos \
   --output comparison.md \
   --summary-output summary.json
 ```
 
-The generator checks all 720 runs, their three repetitions, complete sample
+The generator checks 180 runs per build, their three repetitions, complete sample
 counts, timer-event counts, peer byte totals, and mean network traffic before
 writing the report. The JSON summary includes each round's mean as well as the
 pooled window quantiles. `--observations` can insert a reviewed interpretation
-file before the detailed tables; it does not change the numerical results.
+file before the detailed tables. The generator rejects mixed loopback and
+two-host records or a change of endpoints within a build.
 
 Use `run.py --resume` only with the same benchmark binaries and configuration.
 Previously recorded runs are retained; a resume must not be used to discard

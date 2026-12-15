@@ -159,7 +159,7 @@ class Workload {
   template <bool Udp>
   void StartNetwork() {
     const bool sender = options_.test.ends_with("_send");
-    adapter_.template StartNetwork<Udp>(sender, options_.port, [this, sender] {
+    adapter_.template StartNetwork<Udp>(sender, options_, [this, sender] {
       record_.Start();
       if (sender) {
         network_start_ = Clock::now() + 50ms;
@@ -233,7 +233,7 @@ class Workload {
   template <bool Udp>
   Task NetworkCoroutine() {
     const bool sender = options_.test.ends_with("_send");
-    co_await adapter_.template OpenNetwork<Udp>(sender, options_.port);
+    co_await adapter_.template OpenNetwork<Udp>(sender, options_);
     record_.Start();
     if (sender) {
       network_start_ = Clock::now() + 50ms;

@@ -46,9 +46,12 @@ struct UdpSocket::Platform {
   void Close() { socket->Close(); }
 
   void AfterCompletion() {
-    // A one-shot reader cannot submit its next I/O until it resumes. Dispatch
-    // it after the native guard retires; subscriptions retain task batching.
-    if (socket->receive_ready_ && socket->receive_once_) {
+    // A completed read can rearm directly after the native guard retires.
+    // Preserve queued work, closing and nested dispatch for subscriptions.
+    if (socket->receive_ready_ &&
+        (socket->receive_once_ ||
+         (socket->receive_ && !socket->closing_ && !dispatching &&
+          !socket->pumping_ && !socket->pump_task_.IsPending()))) {
       socket->Pump();
     } else {
       socket->Notify();
@@ -167,25 +170,25 @@ UdpSocket::IoResult UdpSocket::TryReceive() {
   BASE_DCHECK(!n.receive.pending);
   n.receive_buffer = {static_cast<ULONG>(options_.max_receive_packet_size),
                       reinterpret_cast<char*>(receive_buffer_.data())};
-  n.received = {};
-  n.received.name = reinterpret_cast<sockaddr*>(&n.peer);
-  n.received.namelen = sizeof(n.peer);
-  n.received.lpBuffers = &n.receive_buffer;
-  n.received.dwBufferCount = 1;
-  n.received.Control = {static_cast<ULONG>(n.receive_control.size()),
-                        reinterpret_cast<char*>(n.receive_control.data())};
-  n.receive_flags = 0;
-  n.peer_length = sizeof(n.peer);
   n.receive.completion.overlapped = {};
   DWORD bytes = 0;
   auto* overlapped =
       completion_loop_ ? &n.receive.completion.overlapped : nullptr;
   int result;
   if (n.receive_message) {
+    n.received = {};
+    n.received.name = reinterpret_cast<sockaddr*>(&n.peer);
+    n.received.namelen = sizeof(n.peer);
+    n.received.lpBuffers = &n.receive_buffer;
+    n.received.dwBufferCount = 1;
+    n.received.Control = {static_cast<ULONG>(n.receive_control.size()),
+                          reinterpret_cast<char*>(n.receive_control.data())};
     result =
         n.receive_message(fd_, &n.received, completion_loop_ ? nullptr : &bytes,
                           overlapped, nullptr);
   } else {
+    n.receive_flags = 0;
+    n.peer_length = sizeof(n.peer);
     result = WSARecvFrom(fd_, &n.receive_buffer, 1,
                          completion_loop_ ? nullptr : &bytes, &n.receive_flags,
                          reinterpret_cast<sockaddr*>(&n.peer), &n.peer_length,

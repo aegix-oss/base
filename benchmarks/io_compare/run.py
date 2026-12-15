@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -83,14 +84,46 @@ class Child:
             self.log.close()
 
 
+def unicast(value):
+    address = ipaddress.IPv4Address(value)
+    if address.is_loopback or address.is_multicast or address.is_reserved or int(address) >> 24 == 0:
+        raise argparse.ArgumentTypeError("expected a non-loopback unicast IPv4 address")
+    return str(address)
+
+
+def remote(host, command):
+    if host:
+        return ["ssh", "-o", "BatchMode=yes", host, "exec " + shlex.join(command)]
+    return command
+
+
+def binary_hash(host, path):
+    if not host:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    # Linux and macOS provide different SHA-256 command names.
+    script = 'if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi < "$1"'
+    digest = subprocess.check_output(remote(host, ["sh", "-c", script, "sh", str(path)]),
+                                     stdin=subprocess.DEVNULL, text=True).split()[0]
+    if len(digest) != 64 or not all(c in "0123456789abcdef" for c in digest):
+        raise RuntimeError("invalid remote binary checksum")
+    return digest
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--platform", required=True)
-    parser.add_argument("--adb")
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument("--adb")
+    device.add_argument("--target-ssh", help="run target binaries on a POSIX SSH host")
     parser.add_argument("--serial")
+    parser.add_argument("--target-ip", type=unicast, help="benchmark device IPv4 address")
+    parser.add_argument("--peer-ip", type=unicast, help="traffic generator IPv4 address")
+    parser.add_argument("--peer-ssh", help="POSIX peer host, defaults to local for remote targets")
+    parser.add_argument("--peer-bin", help="path to io_compare_peer on the peer host")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--boost-single", action="store_true", help="use Boost io_context(1)")
     parser.add_argument("--resume-mode", choices=["corral_fifo", "base_chained"],
                         default="base_chained",
                         help="base Executor mode (default: base_chained), ignored by other libraries")
@@ -98,6 +131,24 @@ def main():
     parser.add_argument("--passes", type=int, default=3)
     parser.add_argument("--resume", action="store_true", help="continue a stopped suite, preserving completed runs")
     args = parser.parse_args()
+    if any(host and host.startswith("-") for host in (args.target_ssh, args.peer_ssh)):
+        parser.error("invalid SSH host")
+    if args.adb and not args.serial:
+        parser.error("--adb requires --serial")
+    groups = [(case, mode, period) for mode in ["callback", "coroutine"]
+              for case in ["post_internal", "post_external", "delay", "timer",
+                           "udp_send", "udp_receive", "tcp_send", "tcp_receive"]
+              for period in ([1, 5, 10] if case in ["delay", "timer"] else [1])]
+    if args.filter:
+        groups = [g for g in groups if args.filter in "/".join(map(str, g))]
+    network = any(case.startswith(("udp_", "tcp_")) for case, _, _ in groups)
+    if network:
+        if not args.target_ip or not args.peer_ip or args.target_ip == args.peer_ip:
+            parser.error("network tests require distinct --target-ip and --peer-ip on two hosts")
+        if not args.peer_bin or not (args.peer_ssh or args.adb or args.target_ssh):
+            parser.error("provide --peer-bin and a separate host via SSH or ADB")
+        if args.target_ssh and args.target_ssh == args.peer_ssh:
+            parser.error("target and peer must run on different hosts")
     output = Path(args.out)
     output.mkdir(parents=True, exist_ok=True)
     result_file = output / "results.jsonl"
@@ -108,26 +159,40 @@ def main():
     if len(completed) != len(previous):
         raise RuntimeError("duplicate results in resumed suite")
     adb = [args.adb, "-s", args.serial] if args.adb else None
-    binary_dir = PurePosixPath(args.bin) if adb else Path(args.bin)
-    suffix = ".exe" if not adb and os.name == "nt" else ""
+    binary_dir = PurePosixPath(args.bin) if adb or args.target_ssh else Path(args.bin)
+    suffix = ".exe" if not (adb or args.target_ssh) and os.name == "nt" else ""
     libraries = ["base", "boost", "asio"]
+    binaries = {lib: lib + "_io_compare" for lib in libraries}
+    if args.boost_single:
+        binaries["boost"] = "boost_single_io"
     samples, sample_ms, warmup_ms = (2, 200, 200) if args.smoke else (10, 2000, 2000)
     metadata = dict(platform=args.platform, host=platform.platform(), time=time.time(),
                     samples=samples, sample_ms=sample_ms, warmup_ms=warmup_ms,
                     passes=1 if args.smoke else args.passes, bin=args.bin,
-                    adb_serial=args.serial, command=os.sys.argv, resume_mode=args.resume_mode)
+                    adb_serial=args.serial, command=os.sys.argv, resume_mode=args.resume_mode,
+                    target_ssh=args.target_ssh, boost_single=args.boost_single,
+                    network=dict(target=args.target_ip, peer=args.peer_ip, peer_ssh=args.peer_ssh,
+                                 peer_bin=args.peer_bin) if network else None)
+    if args.target_ssh:
+        metadata["device"] = subprocess.check_output(remote(args.target_ssh, ["uname", "-a"]),
+                                                      stdin=subprocess.DEVNULL, text=True)
     if not adb:
         metadata["binary_sha256"] = {
-            name: hashlib.sha256((Path(args.bin) / (name + suffix)).read_bytes()).hexdigest()
-            for name in [lib + "_io_compare" for lib in libraries] + ["io_compare_peer"]}
+            name: binary_hash(args.target_ssh, binary_dir / (name + suffix))
+            for name in binaries.values()}
     else:
         metadata["device"] = subprocess.check_output(
             adb + ["shell", "uname -a; getprop ro.product.cpu.abi; cat /proc/cpuinfo"],
             stdin=subprocess.DEVNULL, text=True, errors="replace")
+    if network:
+        metadata["network"]["peer_sha256"] = binary_hash(args.peer_ssh, args.peer_bin)
     if args.resume:
         original = json.loads((output / "metadata.json").read_text(encoding="utf-8"))
         if original.get("resume_mode") != args.resume_mode:
             raise RuntimeError("resume configuration mismatch: resume_mode")
+        for field in ("network", "target_ssh", "adb_serial", "boost_single"):
+            if original.get(field) != metadata[field]:
+                raise RuntimeError(f"resume configuration mismatch: {field}")
         for field in ["platform", "samples", "sample_ms", "warmup_ms", "passes", "bin"]:
             if original[field] != metadata[field]:
                 raise RuntimeError(f"resume configuration mismatch: {field}")
@@ -136,19 +201,14 @@ def main():
         (output / "resume.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     else:
         (output / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    groups = [(case, mode, period) for mode in ["callback", "coroutine"]
-              for case in ["post_internal", "post_external", "delay", "timer",
-                           "udp_send", "udp_receive", "tcp_send", "tcp_receive"]
-              for period in ([1, 5, 10] if case in ["delay", "timer"] else [1])]
-    if args.filter:
-        groups = [g for g in groups if args.filter in "/".join(map(str, g))]
     passed = len(previous)
     with result_file.open("a" if args.resume else "w", encoding="utf-8") as results:
         for repetition in range(metadata["passes"]):
             order = groups.copy()
             random.Random(20261212 + repetition).shuffle(order)
             for case, mode, period in order:
-                libs = libraries[repetition:] + libraries[:repetition]
+                shift = repetition % len(libraries)
+                libs = libraries[shift:] + libraries[:shift]
                 if case == "delay":
                     libs = ["base"]
                 for library in libs:
@@ -157,23 +217,28 @@ def main():
                         continue
                     started = time.time()
                     print(f"START {args.platform} {key}", flush=True)
-                    command = [str(binary_dir / (library + "_io_compare" + suffix)),
-                               case, mode, str(period), str(samples), str(sample_ms), str(warmup_ms)]
-                    peer_command = [str(binary_dir / ("io_compare_peer" + suffix))] + command[1:]
+                    workload = [case, mode, str(period), str(samples), str(sample_ms), str(warmup_ms)]
+                    command = [str(binary_dir / (binaries[library] + suffix)), *workload]
+
+                    def start_peer(port):
+                        peer_command = [args.peer_bin, *workload, str(port), args.peer_ip, args.target_ip]
+                        return Child(remote(args.peer_ssh, peer_command), output / (key + "-peer.log"))
+
                     children = []
                     try:
                         peer = None
                         if case.endswith("_send"):
-                            peer = Child(peer_command, output / (key + "-peer.log"), adb)
+                            peer = start_peer(0)
                             children.append(peer)
-                            command.append(str(peer.port()))
+                            command.extend([str(peer.port()), args.target_ip, args.peer_ip])
+                        elif case.endswith("_receive"):
+                            command.extend(["0", args.target_ip, args.peer_ip])
                         if library == "base" and args.resume_mode:
                             command.append("--resume-mode=" + args.resume_mode)
-                        target = Child(command, output / (key + ".log"), adb)
+                        target = Child(remote(args.target_ssh, command), output / (key + ".log"), adb)
                         children.append(target)
                         if case.endswith("_receive"):
-                            peer_command.append(str(target.port()))
-                            peer = Child(peer_command, output / (key + "-peer.log"), adb)
+                            peer = start_peer(target.port())
                             children.append(peer)
                         timeout = (warmup_ms + samples * sample_ms) / 1000 + 35
                         target.wait(timeout)
@@ -204,6 +269,7 @@ def main():
                                                      max_window_mbps=max(windows),
                                                      off_target_windows=sum(not 9.5 <= x <= 10.5 for x in windows))
                             record["peer"] = peer.json[0]
+                            record["network"] = metadata["network"]
                         record.update(platform=args.platform, repetition=repetition + 1,
                                       key=key, started=started, finished=time.time())
                         results.write(json.dumps(record, separators=(",", ":")) + "\n")

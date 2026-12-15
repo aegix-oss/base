@@ -105,12 +105,12 @@ class AsioAdapter {
   }
 
   template <bool Udp, class F>
-  void StartNetwork(bool sender, uint16_t port, F callback) {
-    Open<Udp>(sender, port);
+  void StartNetwork(bool sender, const Options& network, F callback) {
+    Open<Udp>(sender, network);
     if constexpr (Udp) {
       callback();
     } else if (sender) {
-      tcp_->async_connect({net::ip::address_v4::loopback(), port},
+      tcp_->async_connect({destination_.address(), network.port},
                          [callback](const ErrorCode& error) { Check(error); callback(); });
     } else {
       listener_->async_accept(*tcp_, [this, callback](const ErrorCode& error) {
@@ -123,11 +123,11 @@ class AsioAdapter {
   }
 
   template <bool Udp>
-  Task<void> OpenNetwork(bool sender, uint16_t port) {
-    Open<Udp>(sender, port);
+  Task<void> OpenNetwork(bool sender, const Options& network) {
+    Open<Udp>(sender, network);
     if constexpr (!Udp) {
       if (sender) {
-        co_await tcp_->async_connect({net::ip::address_v4::loopback(), port}, net::use_awaitable);
+        co_await tcp_->async_connect({destination_.address(), network.port}, net::use_awaitable);
       } else {
         co_await listener_->async_accept(*tcp_, net::use_awaitable);
         Configure(*tcp_);
@@ -186,17 +186,19 @@ class AsioAdapter {
   }
 
   template <bool Udp>
-  void Open(bool sender, uint16_t port) {
+  void Open(bool sender, const Options& network) {
+    const net::ip::address_v4 local(ntohl(network.local.s_addr));
+    destination_ = {net::ip::address_v4(ntohl(network.remote.s_addr)), network.port};
     if constexpr (Udp) {
       udp_.emplace(context_);
       udp_->open(net::ip::udp::v4());
       Configure(*udp_);
-      udp_->bind({net::ip::address_v4::loopback(), uint16_t(sender ? 41301 : 41302)});
-      destination_ = {net::ip::address_v4::loopback(), port};
+      udp_->bind({local, uint16_t(sender ? 41301 : 41302)});
       if (!sender) std::cout << "LISTEN " << udp_->local_endpoint().port() << std::endl;
     } else if (sender) {
       tcp_.emplace(context_);
       tcp_->open(net::ip::tcp::v4());
+      tcp_->bind({local, 0});
       Configure(*tcp_);
       tcp_->set_option(net::ip::tcp::no_delay(true));
     } else {
@@ -204,7 +206,7 @@ class AsioAdapter {
       listener_.emplace(context_);
       listener_->open(net::ip::tcp::v4());
       Configure(*listener_);
-      listener_->bind({net::ip::address_v4::loopback(), 0});
+      listener_->bind({local, 0});
       listener_->listen(128);
       std::cout << "LISTEN " << listener_->local_endpoint().port() << std::endl;
     }

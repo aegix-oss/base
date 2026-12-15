@@ -15,12 +15,6 @@ void Check(const base::Status& status) {
   }
 }
 
-base::SocketAddress Address(uint16_t port) {
-  base::IpAddress host;
-  Require(host.FromString("127.0.0.1"), "loopback address conversion failed");
-  return {host, port};
-}
-
 class BaseAdapter {
  public:
   template <class T>
@@ -137,12 +131,12 @@ class BaseAdapter {
   }
 
   template <bool Udp, class F>
-  void StartNetwork(bool sender, uint16_t port, F callback) {
-    Open<Udp>(sender, port);
+  void StartNetwork(bool sender, const Options& network, F callback) {
+    Open<Udp>(sender, network);
     if constexpr (Udp) {
       callback();
     } else if (sender) {
-      Check(tcp_->Connect(Address(port), [callback](base::Status result) {
+      Check(tcp_->Connect(destination_, [callback](base::Status result) {
         Check(result);
         callback();
       }));
@@ -157,11 +151,11 @@ class BaseAdapter {
   }
 
   template <bool Udp>
-  Task<void> OpenNetwork(bool sender, uint16_t port) {
-    Open<Udp>(sender, port);
+  Task<void> OpenNetwork(bool sender, const Options& network) {
+    Open<Udp>(sender, network);
     if constexpr (!Udp) {
       if (sender) {
-        Check(co_await tcp_->async_connect(Address(port)));
+        Check(co_await tcp_->async_connect(destination_));
       } else {
         auto accepted = co_await listener_->async_accept();
         Check(accepted.status());
@@ -255,15 +249,16 @@ class BaseAdapter {
 
  private:
   template <bool Udp>
-  void Open(bool sender, uint16_t port) {
+  void Open(bool sender, const Options& network) {
+    const base::IpAddress local(network.local);
+    destination_ = base::SocketAddress(base::IpAddress(network.remote), network.port);
     base::SocketOptions options;
     options.receive_destination = base::SocketFeature::kDisabled;
     if constexpr (Udp) {
       auto opened = base::UdpSocket::Open(executor_, options);
       Check(opened.status());
       udp_ = std::move(*opened);
-      Check(udp_->Bind(Address(sender ? 41301 : 41302)));
-      destination_ = Address(port);
+      Check(udp_->Bind(base::SocketAddress(local, sender ? 41301 : 41302)));
       if (!sender) {
         std::cout << "LISTEN " << udp_->LocalAddress()->port() << std::endl;
       }
@@ -272,9 +267,10 @@ class BaseAdapter {
       Check(opened.status());
       if (sender) {
         tcp_ = std::move(*opened);
+        Check(tcp_->Bind(base::SocketAddress(local, 0)));
       } else {
         listener_ = std::move(*opened);
-        Check(listener_->Bind(Address(0)));
+        Check(listener_->Bind(base::SocketAddress(local, 0)));
         Check(listener_->Listen());
         std::cout << "LISTEN " << listener_->LocalAddress()->port()
                   << std::endl;

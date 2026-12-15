@@ -661,7 +661,8 @@ void TcpSocket::ReceiveCompleted(int error, size_t bytes) {
   receive_bytes_ = receive_status_.ok() ? bytes : 0;
   read_eof_ = receive_status_.ok() && bytes == 0;
   receive_ready_ = true;
-  Notify();
+  // The IOCP dispatch guard must retire before a reader can close the socket.
+  // Platform::AfterCompletion drives the read or queues the normal pump.
 }
 
 void TcpSocket::CompleteSend(int error, size_t bytes) {
