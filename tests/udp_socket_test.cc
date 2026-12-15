@@ -1,6 +1,7 @@
 #include "base/network/udp_socket.h"
 
 #include <array>
+#include <cerrno>
 #include <cstring>
 #include <iostream>
 
@@ -17,6 +18,11 @@ namespace base {
 
 class UdpSocketTestPeer {
  public:
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__) && \
+    !defined(__ANDROID__) && defined(__cpp_rtti)
+  static void BlockWriter(UdpSocket& socket) { socket.BlockSend(EAGAIN); }
+  static bool WriteBlocked(UdpSocket& socket) { return socket.send_blocked_; }
+#endif
   static std::unique_ptr<UdpSocket> Open(EventLoop& loop) {
     auto socket = std::unique_ptr<UdpSocket>(new UdpSocket(loop, {}));
     REQUIRE_OK(socket->PlatformOpen());
@@ -177,6 +183,18 @@ void SelectedEventLoop() {
                             sent = true;
                           }));
   RunUntil(*loop, [&] { return received && sent; });
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__) && \
+    !defined(__ANDROID__) && defined(__cpp_rtti)
+  // Simulate EAGAIN on an already writable descriptor. Each MOD must deliver
+  // a fresh edge, even after the preceding notification was disarmed.
+  for (int i = 0; i < 2; ++i) {
+    base::UdpSocketTestPeer::BlockWriter(*socket);
+    REQUIRE(base::UdpSocketTestPeer::WriteBlocked(*socket));
+    RunUntil(*loop, [&] {
+      return !base::UdpSocketTestPeer::WriteBlocked(*socket);
+    });
+  }
+#endif
   // Let an overlapped receive become pending before closing it.
   REQUIRE_OK(loop->RunOnce(base::TimeDelta::Zero()));
   REQUIRE_OK(socket->WaitClosed([&](base::Status result) {

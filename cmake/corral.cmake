@@ -36,11 +36,18 @@ function(base_prepare_corral_headers source_dir include_dir)
   list(APPEND patches 0006-corral_resume_policy.patch)
   # Keep the native Task handoff limited to measured compiler/ABI pairs.
   if((ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a") OR
+     (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang"
+      AND (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+           (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"))) OR
      (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$"
       AND ((CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND CMAKE_SIZEOF_VOID_P EQUAL 4) OR
            (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
             AND CMAKE_SIZEOF_VOID_P EQUAL 8))))
     list(APPEND patches 0007-corral_arm_resume.patch)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+      list(APPEND patches 0008-corral_gcc_inline_child.patch)
+    endif()
     list(APPEND headers detail/TaskAwaiter.h)
   endif()
   list(APPEND headers Executor.h)

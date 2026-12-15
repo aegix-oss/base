@@ -1,0 +1,109 @@
+Use the existing promise state to track inline children on Linux x86-64 GCC.
+Apply after 0007. The native task awaiter owns the caller handle throughout
+the synchronous step, including its final suspend.
+
+--- a/corral/detail/Promise.h
++++ b/corral/detail/Promise.h
+@@ -205,7 +205,7 @@
+         c.taskPC(pc, const_cast<BasePromise*>(this)->realHandle());
+         if (state_ == State::Ready) {
+             c.footnote("<SCHEDULED>");
+-        } else if (state_ == State::Running) {
++        } else if (!hasAwaiter()) {
+             c.footnote("<ON CPU>");
+         } else {
+             CORRAL_ASSERT(hasAwaiter());
+@@ -224,7 +224,7 @@
+
+     /// Replaces the parent of an already started task.
+     void reparent(BaseTaskParent* parent, Handle caller) {
+-        inlineCaller_ = nullptr;
++        if (state_ == State::InlineChild) state_ = State::Running;
+         parent_ = parent;
+         linkTo(caller);
+     }
+@@ -262,7 +262,7 @@
+     /// is passed to awaitees.
+     Handle proxyHandle() noexcept { return CoroutineFrame::toHandle(); }
+
+-    bool hasAwaiter() const noexcept { return state_ > State::Running; }
++    bool hasAwaiter() const noexcept { return state_ > State::InlineChild; }
+
+     template <void (BasePromise::*trampolineFn)()> void onResume() {
+         CoroutineFrame::resumeFn = +[](CoroutineFrame* frame) {
+@@ -272,9 +272,10 @@
+     }
+
+     template <class> friend class ReturnValueMixin;
+-    // Only set by a native TaskAwaiter while running its first step.
++    // Only a native TaskAwaiter can enter InlineChild. Its continuation
++    // already stores the caller, so the frame needs no second pointer.
+     // Reparenting or suspension restores the general parent protocol.
+-    BasePromise* inlineCaller_ = nullptr;
++    bool inlineChild() const noexcept { return state_ == State::InlineChild; }
+     static void inlineWaiting(CoroutineFrame* f) {
+         static_cast<BasePromise*>(f)->doResume();
+     }
+@@ -348,7 +349,7 @@
+     /// This function is called when *this* task blocks on an
+     /// awaiter.
+     template <class Awaiter> Handle hookAwaitSuspend(Awaiter& awaiter) {
+-        inlineCaller_ = nullptr;
++        if (state_ == State::InlineChild) state_ = State::Running;
+         bool cancelRequested = (cancelState_ == CancelState::Requested);
+         CORRAL_TRACE("pr %p suspended%s on...", this,
+                      cancelRequested ? " (with pending cancellation)" : "");
+@@ -404,16 +405,16 @@
+     // be distinguishable from the possible object representations of an
+     // TypeErasedAwaiter. TypeErasedAwaiter consists of two non-null pointers.
+     // The first (TypeErasedAwaiter::object_, aliased with State) is not
+-    // aligned, but we can reasonably assume that 0x1 is not a valid
+-    // address. The second (TypeErasedAwaiter::functions_, aliased with
++    // aligned, but addresses 0x1 and 0x2 cannot point to an awaiter.
++    // The second (TypeErasedAwaiter::functions_, aliased with
+     // CancelState) is aligned to a word size.
+-    enum class State : size_t { Ready = 0, Running = 1 };
++    enum class State : size_t { Ready = 0, Running = 1, InlineChild = 2 };
+     enum class CancelState : size_t { None = 0, Requested = 1 };
+
+     /// Possible values of state_:
+     /// - State::Ready for tasks scheduled for execution
+     ///   (i.e., whose proxyHandle() resume()d)
+-    /// - State::Running for tasks being executed at the moment
++    /// - State::Running or InlineChild for tasks being executed at the moment
+     ///   (i.e., whose realHandle() resume()d);
+     /// otherwise the task is suspended on an awaiter, and awaiter_
+     /// is populated accordingly.
+@@ -434,10 +435,11 @@
+         template <class Promise>
+         void await_suspend(CoroutineHandle<Promise> h) noexcept {
+             auto& pr = h.promise();
+-            if (BasePromise* caller = pr.inlineCaller_) [[likely]] {
++            if (pr.inlineChild()) [[likely]] {
+                 using Parent = TaskAwaiter<typename Promise::ResultType>;
+                 auto* parent = static_cast<Parent*>(pr.parent_);
+-                CORRAL_ASSERT(parent->continuation_ == caller->proxyHandle());
++                auto* caller = static_cast<BasePromise*>(
++                        static_cast<CoroutineFrame*>(parent->continuation_.address()));
+                 auto* ex = pr.executor_;
+                 auto* pol = ex->policy_;
+                 // A cancellation replaces inlineWaiting. Let the original
+@@ -516,8 +518,7 @@
+             policy->inChild_ = true;
+             ex->active_ = handle;
+             child->onResume<&BasePromise::doNothing>();
+-            child->inlineCaller_ = self;
+-            child->state_ = State::Running;
++            child->state_ = State::InlineChild;
+             child->realHandle().resume();
+             // Never inspect the child again. Only its synchronous final
+             // suspend can clear inChild_ and return control to this parent.
+@@ -575,7 +576,7 @@
+     void return_value(T value) {
+         if constexpr (std::is_scalar_v<T>) {
+             auto* pr = static_cast<Promise<T>*>(this);
+-            if (pr->inlineCaller_) {
++            if (pr->inlineChild()) {
+                 auto* p = static_cast<TaskAwaiter<T>*>(pr->parent());
+                 p->result_.storeValue(value);
+                 return;

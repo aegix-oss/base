@@ -8,6 +8,14 @@
 #include "base/check.h"
 #include "base/executor.h"
 
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__) && \
+    !defined(__ANDROID__) && defined(__cpp_rtti)
+#include "base/epoll_event_loop.h"
+#define BASE_UDP_DEFER_WRITABLE 1
+#else
+#define BASE_UDP_DEFER_WRITABLE 0
+#endif
+
 namespace base {
 namespace {
 
@@ -99,6 +107,16 @@ Status UdpSocket::Bind(const SocketAddress& address) {
     if (!result.ok()) {
       bound_ = false;
     }
+#if BASE_UDP_DEFER_WRITABLE
+    // A UDP transmit completion can wake epoll even when no writer is
+    // blocked. Keep the full listener mask, but defer EPOLLOUT in the kernel.
+    // On failure the original read/write registration remains in effect.
+    if (result.ok()) {
+      if (auto* epoll = dynamic_cast<EpollEventLoop*>(&loop_)) {
+        (void)epoll->SetUdpWriteInterest(fd_, false);
+      }
+    }
+#endif
   }
   return result;
 }
@@ -673,6 +691,15 @@ void UdpSocket::BlockSend(int error) {
   if (TransientSendError(error) || capabilities_.native_completion) {
     RetrySend();
   } else {
+#if BASE_UDP_DEFER_WRITABLE
+    if (auto* epoll = dynamic_cast<EpollEventLoop*>(&loop_)) {
+      // MOD also reports readiness that returned between EAGAIN and arming.
+      if (!epoll->SetUdpWriteInterest(fd_, true).ok()) {
+        RetrySend();
+      }
+      return;
+    }
+#endif
     if (registered_ && !loop_.SupportsEdgeTriggered()) {
       [[maybe_unused]] const auto status =
           loop_.RearmSocket(fd_, kSocketEventWritable);
@@ -700,6 +727,13 @@ void UdpSocket::OnSocketEvent(EventLoop*, SocketFd, SocketEventMask events) {
     receive_blocked_ = false;
   }
   if (events & kSocketEventWritable) {
+#if BASE_UDP_DEFER_WRITABLE
+    if (send_blocked_) {
+      if (auto* epoll = dynamic_cast<EpollEventLoop*>(&loop_)) {
+        (void)epoll->SetUdpWriteInterest(fd_, false);
+      }
+    }
+#endif
     send_blocked_ = false;
   }
   Pump();

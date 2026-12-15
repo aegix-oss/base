@@ -45,6 +45,9 @@ class EpollEventLoop final : public EventLoop {
  private:
   friend base::StatusOr<std::unique_ptr<EventLoop>> CreateEventLoop(
       const Clock&);
+  friend class UdpSocket;
+  // Only UdpSocket changes the native writable mask of its own ET watch.
+  base::Status SetUdpWriteInterest(SocketFd fd, bool enabled);
   explicit EpollEventLoop(const Clock& clock);
 
  private:

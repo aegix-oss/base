@@ -343,6 +343,21 @@ base::Status EpollEventLoop::AddSocketWatch(SocketFd fd,
   return status;
 }
 
+#if defined(__linux__) && defined(__x86_64__) && defined(__clang__) && \
+    !defined(__ANDROID__) && defined(__cpp_rtti)
+base::Status EpollEventLoop::SetUdpWriteInterest(SocketFd fd, bool enabled) {
+  auto it = socket_watches_.find(fd);
+  if (it == socket_watches_.end()) {
+    return base::NotFoundError("UDP socket watch not found");
+  }
+  uint32_t events = EPOLLET | EPOLLIN;
+  if (enabled) {
+    events |= EPOLLOUT;
+  }
+  return Modify(fd, events, it->second->completion);
+}
+#endif
+
 base::Status EpollEventLoop::RemoveSocketWatch(SocketFd fd, uint64_t id) {
   auto it = socket_watches_.find(fd);
   if (it == socket_watches_.end() || it->second->id != id) {
