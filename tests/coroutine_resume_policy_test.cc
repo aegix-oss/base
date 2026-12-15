@@ -1,6 +1,7 @@
 #include "base/tests/resume_test_support.h"
 
 #include <iterator>
+#include <memory>
 #include <string_view>
 #include <vector>
 
@@ -36,6 +37,22 @@ Task<uint64_t> Suspended(Executor& executor) {
   co_await executor.Yield();
   co_return 0xabcdef0123456789ULL;
 }
+
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+// A direct child can run a nested loop before returning a move-only value.
+// That loop must not enter another direct child on this thread.
+Task<std::unique_ptr<int>> NestedChild(Executor& outer) {
+  Executor inner("", chained);
+  int result = 0;
+  inner.Run([&]() -> Task<void> {
+    REQUIRE(Executor::Current() == &inner);
+    result = co_await Deep(128);
+    inner.Stop();
+  });
+  REQUIRE(Executor::Current() == &outer);
+  co_return std::make_unique<int>(result);
+}
+#endif
 
 Task<int> QueueBeforeReturning(corral::Executor& queue, int& order) {
   std::vector<uintptr_t> stack;
@@ -218,6 +235,10 @@ void CheckRun(Mode mode, bool wfmo) {
     } catch (uint64_t error) {
       REQUIRE(error == high);
     }
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+    auto nested = co_await NestedChild(executor);
+    REQUIRE(nested && *nested == 128);
+#endif
     auto later = co_await Suspended(executor);
     REQUIRE(later == 0xabcdef0123456789ULL);
     int order = 0;

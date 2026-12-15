@@ -1,0 +1,78 @@
+--- a/corral/detail/Promise.h
++++ b/corral/detail/Promise.h
+@@ -42,6 +42,10 @@
+ namespace corral::detail {
+
+ class BasePromise;
++template <class> class TaskAwaiter;
++template <class> inline constexpr bool directChild = false;
++template <class T> inline constexpr bool directChild<TaskAwaiter<T>> =
++        !std::is_void_v<T>;
+ template <class T> class Promise;
+ class YieldsLikeAwaitTag {};
+ class RethrowCurrentException;
+@@ -428,6 +432,10 @@
+         }
+     };
+
++    // Share one recursion guard across all result types on this thread.
++    // A nested event loop always uses the regular scheduler.
++    inline static thread_local bool runningChild_ = false;
++
+     /// A proxy which allows Promise to have control over its own suspension.
+     template <class Awaitable> class AwaitProxy {
+         // Use decltype instead of AwaiterType in order to reference
+@@ -451,6 +459,53 @@
+             }
+         }
+
++#if !defined(CORRAL_AWAITABLE_STATE_DEBUG)
++        // Take one synchronous child step. Its normal final suspend still
++        // publishes the parent through doResume, including cancellation.
++        __declspec(code_seg(".text$yc")) CORRAL_NOINLINE bool await_suspend(Handle)
++            requires(directChild<AwaiterType>)
++        {
++            BasePromise* self = promise_;
++            self->pc = reinterpret_cast<uintptr_t>(CORRAL_RETURN_ADDRESS());
++            auto* ex = self->executor_;
++            auto* policy = ex->policy_;
++            if (self->cancelState_ == CancelState::Requested) [[unlikely]] {
++                self->hookAwaitSuspend(awaiter_).resume();
++                return true;
++            }
++            // TaskAwaiter starts a fresh task. start() returns its proxy
++            // with doResume installed, so FIFO can skip the indirect call.
++            self->awaiter_ = TypeErasedAwaiter(awaiter_);
++            self->onResume<&BasePromise::doResume>();
++            awaiter_.await_set_executor(ex);
++            auto handle = awaiter_.await_suspend(self->proxyHandle());
++            auto* child = static_cast<BasePromise*>(
++                    static_cast<CoroutineFrame*>(handle.address()));
++            if (!policy || !policy->accepting_ || policy->next_ ||
++                ex->ready_ != &ex->buffer_ || !ex->buffer_.empty() ||
++                ex->active_ != self->proxyHandle() || runningChild_) {
++                child->doResume();
++                return true;
++            }
++            auto* live = ex->running_;
++            runningChild_ = true;
++            child->onResume<&BasePromise::doNothing>();
++            resumeOne(child->realHandle());
++            runningChild_ = false;
++            if (!*live) return true;
++
++            // Only consume this exact continuation, never unrelated work.
++            // doResume has already installed the normal doNothing trampoline.
++            if (policy->next_ != self) return true;
++            policy->next_ = nullptr;
++#ifndef NDEBUG
++            ++policy->consumed_;
++#endif
++            self->state_ = State::Running;
++            return false;
++        }
++#endif
++
+         CORRAL_NOINLINE auto await_suspend(Handle) {
+             promise_->pc = reinterpret_cast<uintptr_t>(CORRAL_RETURN_ADDRESS());
+             return promise_->hookAwaitSuspend(awaiter_);

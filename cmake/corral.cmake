@@ -34,6 +34,12 @@ function(base_prepare_corral_headers source_dir include_dir)
     list(APPEND patches 0005-corral_android_executor_result.patch)
   endif()
   list(APPEND patches 0006-corral_resume_policy.patch)
+  # Keep the value-returning child overload in its own MSVC text subsection.
+  # Interleaving it with other coroutine code slowed batch spawn on x64.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND
+     CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    list(APPEND patches 0009-corral_msvc_child.patch)
+  endif()
   # Keep the native Task handoff limited to measured compiler/ABI pairs.
   if((ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a") OR
      (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang"
