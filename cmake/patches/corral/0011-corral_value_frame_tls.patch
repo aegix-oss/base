@@ -1,0 +1,48 @@
+Cache the slot address after its first use on this thread. For Clang,
+select the allocator at compile time to avoid ambiguous coroutine delete
+overloads. Apply after 0010.
+
+--- a/corral/detail/Promise.h
++++ b/corral/detail/Promise.h
+@@ -593,15 +593,20 @@
+         void* ptr = nullptr;
+         std::size_t size = 0;
+         ~Slot() {
++            active_ = nullptr;
+             retired_ = true;
+             ::operator delete(ptr);
+         }
+     };
+     inline static thread_local bool retired_ = false;
++    inline static thread_local Slot* active_ = nullptr;
+     static Slot* current() noexcept {
++        return active_ ? active_ : initialize();
++    }
++    CORRAL_NOINLINE static Slot* initialize() noexcept {
+         if (retired_) return nullptr;
+         thread_local Slot slot;
+-        return &slot;
++        return active_ = &slot;
+     }
+
+   public:
+@@ -639,15 +644,10 @@
+ class Promise : public BasePromise, public ReturnValueMixin<T> {
+   public:
+     using ResultType = T;
+-    using BasePromise::operator new;
+-    using BasePromise::operator delete;
+-    static void* operator new(std::size_t size) requires(!std::is_void_v<T>) {
+-        return ValueFrameCache::allocate(size);
+-    }
+-    static void operator delete(void* ptr, std::size_t size) noexcept
+-        requires(!std::is_void_v<T>)
+-    {
+-        ValueFrameCache::deallocate(ptr, size);
++    using Cache = std::conditional_t<std::is_void_v<T>, FrameCache, ValueFrameCache>;
++    static void* operator new(std::size_t size) { return Cache::allocate(size); }
++    static void operator delete(void* ptr, std::size_t size) noexcept {
++        Cache::deallocate(ptr, size);
+     }
+
+     void unhandled_exception() { parent()->storeException(); }

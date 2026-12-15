@@ -52,7 +52,15 @@ function(base_prepare_corral_headers source_dir include_dir)
     list(APPEND patches 0007-corral_arm_resume.patch)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
        AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-      list(APPEND patches 0008-corral_gcc_inline_child.patch)
+      list(APPEND patches 0008-corral_gcc_inline_child.patch
+                          0010-corral_gcc_value_frame.patch)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+      # Cache the slot address to avoid repeated TLS initialization checks.
+      list(APPEND patches 0010-corral_gcc_value_frame.patch
+                          0011-corral_value_frame_tls.patch)
+      if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        list(APPEND patches 0012-corral_arm_gcc_value_frame_classes.patch)
+      endif()
     endif()
     list(APPEND headers detail/TaskAwaiter.h)
   endif()

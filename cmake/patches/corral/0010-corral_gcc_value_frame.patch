@@ -1,0 +1,78 @@
+Cache one recently released non-void task frame per thread on Linux x86-64
+GCC. Apply after 0008. The slot is shared across result types and retains
+at most 2 KiB beyond the regular frame cache. A thread-local Task may be
+destroyed after the slot, so fall back to FrameCache after retirement.
+
+--- a/corral/detail/Promise.h
++++ b/corral/detail/Promise.h
+@@ -587,11 +587,70 @@
+     }
+ };
+
++// One raw frame per thread, shared by all non-void result types.
++// Repeated child awaits can reuse it without updating a free list.
++class ValueFrameCache {
++    struct Slot {
++        void* ptr = nullptr;
++        std::size_t size = 0;
++        ~Slot() {
++            retired_ = true;
++            ::operator delete(ptr);
++        }
++    };
++    inline static thread_local bool retired_ = false;
++    static Slot* current() noexcept {
++        if (retired_) return nullptr;
++        thread_local Slot slot;
++        return &slot;
++    }
++
++  public:
++    static void* allocate(std::size_t size) {
++        auto* slot = current();
++        if (slot && slot->ptr && slot->size == size) [[likely]] {
++            return std::exchange(slot->ptr, nullptr);
++        }
++        return miss(slot, size);
++    }
++    CORRAL_NOINLINE static void* miss(Slot* slot, std::size_t size) {
++        // Return a different size to the normal cache before allocating.
++        // It may still fit the same size class.
++        if (slot && slot->ptr) {
++            FrameCache::deallocate(std::exchange(slot->ptr, nullptr), slot->size);
++        }
++        return FrameCache::allocate(size);
++    }
++    static void deallocate(void* ptr, std::size_t size) noexcept {
++        auto* slot = current();
++        if (slot && !slot->ptr && FrameCache::sizeClass(size) >= 0) [[likely]] {
++            slot->ptr = ptr;
++            slot->size = size;
++        } else {
++            release(ptr, size);
++        }
++    }
++    CORRAL_NOINLINE static void release(void* ptr, std::size_t size) noexcept {
++        FrameCache::deallocate(ptr, size);
++    }
++};
++
+ /// The promise type for a corral coroutine that returns T.
+ template <class T>
+ class Promise : public BasePromise, public ReturnValueMixin<T> {
+   public:
+     using ResultType = T;
++    using BasePromise::operator new;
++    using BasePromise::operator delete;
++    static void* operator new(std::size_t size) requires(!std::is_void_v<T>) {
++        return ValueFrameCache::allocate(size);
++    }
++    static void operator delete(void* ptr, std::size_t size) noexcept
++        requires(!std::is_void_v<T>)
++    {
++        ValueFrameCache::deallocate(ptr, size);
++    }
++
+     void unhandled_exception() { parent()->storeException(); }
+
+     Task<T> get_return_object();

@@ -1,0 +1,75 @@
+Keep one spare value frame per FrameCache size class on Linux ARM32 GCC.
+FrameCache rounds allocations up to the class size, so requests in the
+same class can share storage. Apply after 0011.
+
+--- a/corral/detail/Promise.h
++++ b/corral/detail/Promise.h
+@@ -586,16 +586,16 @@
+     }
+ };
+
+-// One raw frame per thread, shared by all non-void result types.
++// One raw frame per size class and thread, shared by all non-void result types.
+ // Repeated child awaits can reuse it without updating a free list.
+ class ValueFrameCache {
++    static constexpr unsigned Slots = 6;
+     struct Slot {
+-        void* ptr = nullptr;
+-        std::size_t size = 0;
++        void* free[Slots]{};
+         ~Slot() {
+             active_ = nullptr;
+             retired_ = true;
+-            ::operator delete(ptr);
++            for (auto* ptr : free) ::operator delete(ptr);
+         }
+     };
+     inline static thread_local bool retired_ = false;
+@@ -611,28 +611,28 @@
+
+   public:
+     static void* allocate(std::size_t size) {
+-        auto* slot = current();
+-        if (slot && slot->ptr && slot->size == size) [[likely]] {
+-            return std::exchange(slot->ptr, nullptr);
+-        }
+-        return miss(slot, size);
+-    }
+-    CORRAL_NOINLINE static void* miss(Slot* slot, std::size_t size) {
+-        // Return a different size to the normal cache before allocating.
+-        // It may still fit the same size class.
+-        if (slot && slot->ptr) {
+-            FrameCache::deallocate(std::exchange(slot->ptr, nullptr), slot->size);
+-        }
++        const auto index = FrameCache::sizeClass(size);
++        if (static_cast<unsigned>(index) < Slots) {
++            auto* slot = current();
++            if (slot && slot->free[index]) [[likely]] {
++                return std::exchange(slot->free[index], nullptr);
++            }
++        }
++        return miss(size);
++    }
++    CORRAL_NOINLINE static void* miss(std::size_t size) {
+         return FrameCache::allocate(size);
+     }
+     static void deallocate(void* ptr, std::size_t size) noexcept {
+-        auto* slot = current();
+-        if (slot && !slot->ptr && FrameCache::sizeClass(size) >= 0) [[likely]] {
+-            slot->ptr = ptr;
+-            slot->size = size;
+-        } else {
+-            release(ptr, size);
+-        }
++        const auto index = FrameCache::sizeClass(size);
++        if (static_cast<unsigned>(index) < Slots) {
++            auto* slot = current();
++            if (slot && !slot->free[index]) [[likely]] {
++                slot->free[index] = ptr;
++                return;
++            }
++        }
++        release(ptr, size);
+     }
+     CORRAL_NOINLINE static void release(void* ptr, std::size_t size) noexcept {
+         FrameCache::deallocate(ptr, size);

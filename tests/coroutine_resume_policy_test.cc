@@ -3,6 +3,7 @@
 #include <iterator>
 #include <memory>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -32,6 +33,22 @@ Task<uint64_t> Immediate(uint64_t value, bool fail = false) {
   if (fail) throw value;
   co_return value;
 }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+// Destroy a task created on another thread after the worker's caches retire.
+void CheckFrameLifetime() {
+  std::thread worker([task = Immediate(42)]() mutable {
+    thread_local Task<uint64_t> pending = std::move(task);
+    REQUIRE(pending.valid());
+    for (int i = 0; i < 8; ++i) {
+      auto small = Deep(i);
+      auto other = Immediate(i);
+      REQUIRE(small.valid() && other.valid());
+    }
+  });
+  worker.join();
+}
+#endif
 
 Task<uint64_t> Suspended(Executor& executor) {
   co_await executor.Yield();
@@ -299,6 +316,9 @@ void CheckWorkers() {
 
 int main() {
   CheckWorkers();
+#if defined(__linux__) && !defined(__ANDROID__)
+  CheckFrameLifetime();
+#endif
   for (auto mode : {fifo, chained}) {
     CheckRun(mode, false);
 #ifdef _WIN32
