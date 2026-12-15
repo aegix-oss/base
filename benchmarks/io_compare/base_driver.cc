@@ -255,9 +255,18 @@ class BaseAdapter {
     base::SocketOptions options;
     options.receive_destination = base::SocketFeature::kDisabled;
     if constexpr (Udp) {
+      if (network.udp_batch) {
+        options.max_receive_packet_size = 1472;
+        options.receive_batch_size = network.udp_batch;
+      }
       auto opened = base::UdpSocket::Open(executor_, options);
       Check(opened.status());
       udp_ = std::move(*opened);
+      if (network.udp_batch) {
+        Require(udp_->capabilities().native_batch_receive == (network.udp_batch > 1),
+                "requested UDP receive mode unavailable");
+        std::cerr << "UDP_BATCH " << network.udp_batch << " max_packet=1472\n";
+      }
       Check(udp_->Bind(base::SocketAddress(local, sender ? 41301 : 41302)));
       if (!sender) {
         std::cout << "LISTEN " << udp_->LocalAddress()->port() << std::endl;

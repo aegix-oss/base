@@ -129,6 +129,8 @@ struct Options {
   in_addr local{};
   in_addr remote{};
   bool peer_send = false;
+  // Explicit base-only batch experiment. Zero keeps the normal full-size read.
+  size_t udp_batch = 0;
 
   uint64_t Frames() const {
     return uint64_t(warmup_ms + samples * sample_ms + 1000) * 60 / 1000;

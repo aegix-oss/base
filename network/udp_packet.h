@@ -53,9 +53,10 @@ struct PacketInfo {
   std::optional<uint8_t> tos;
   std::optional<uint8_t> hop_limit;
   // Time sampled from the owning EventLoop clock when processing the message.
-  // Segments from one coalesced receive share this dispatch timestamp.
+  // Datagrams in one native batch, including coalesced segments, share it.
   Timestamp dispatch_time = Timestamp::Zero();
-  // Optional OS receive timestamp; distinct from the dispatch timestamp above.
+  // Empty by default. SocketOptions::receive_timestamp enables collection
+  // where supported, independently of dispatch_time.
   std::optional<KernelTimestamp> kernel_receive_time;
   // Kernel cumulative socket drop counter; may wrap at 32 bits and may only be
   // attached after a drop. Absence does not establish that no packets were

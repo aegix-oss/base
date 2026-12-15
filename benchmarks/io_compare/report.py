@@ -93,6 +93,10 @@ def main():
     two_hosts = any(routes.values())
     if two_hosts and not all(routes.values()):
         raise ValueError("cannot combine legacy loopback and two-host results")
+    profiles = {(route.get("base_batch"), route.get("packet_bytes", 1200),
+                 route.get("paced", False)) for route in routes.values() if route}
+    if len(profiles) > 1:
+        raise ValueError("cannot combine different UDP receive profiles")
     lines = ["# base、Boost.Asio 与 standalone Asio 多平台 CPU 对比",
              "", "测试日期：2026-12-12。此文件集中列出全部 case，回调和协程分别统计。", "",
              "## 1. 测试范围与统计口径", "",
@@ -140,6 +144,11 @@ def main():
                  "", "## 2. 测试设备", "",
                  "| 平台 | 被测端 IPv4 | 流量端 IPv4 |", "|---|---|---|",
                  *(f"| {p} | {r['target']} | {r['peer']} |" for p, r in routes.items()), ""]
+        if any("packet_bytes" in route for route in routes.values()):
+            batch, packet_bytes, paced = profiles.pop()
+            timing = "每三个包分组定时发送" if paced else "整帧连续发送"
+            receive = f"base 每批最多 {batch} 包，单包上限 1472 字节" if batch else "base 使用默认接收配置"
+            lines.extend([f"UDP 接收实验每包最多 {packet_bytes} 字节，{timing}。{receive}。", ""])
     if args.observations:
         lines[4:4] = [Path(args.observations).read_text(encoding="utf-8"), ""]
     section = 3

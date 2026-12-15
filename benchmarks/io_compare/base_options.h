@@ -15,9 +15,15 @@ void RunBaseBenchmark(int argc, char** argv) {
   using Mode = base::CoroutineResumeMode;
   Mode mode = Mode::kBaseChained;
   bool specified = false;
+  size_t udp_batch = 0;
   int count = 1;
   for (int i = 1; i < argc; ++i) {
     std::string_view arg(argv[i]);
+    if (arg == "--udp-batch=1" || arg == "--udp-batch=16") {
+      Require(!udp_batch, "duplicate --udp-batch");
+      udp_batch = arg == "--udp-batch=1" ? 1 : 16;
+      continue;
+    }
     if (!arg.starts_with("--resume-mode")) {
       argv[count++] = argv[i];
       continue;
@@ -30,7 +36,11 @@ void RunBaseBenchmark(int argc, char** argv) {
       Require(arg == "--resume-mode=base_chained", "invalid --resume-mode");
     }
   }
-  Benchmark(Options::Parse(count, argv), mode).Run();
+  auto options = Options::Parse(count, argv);
+  Require(!udp_batch || options.test == "udp_receive",
+          "--udp-batch requires udp_receive");
+  options.udp_batch = udp_batch;
+  Benchmark(options, mode).Run();
   // Successful Run/Start guarantees binding or throws before admission.
   if (specified) {
     std::cerr << (mode == Mode::kBaseChained

@@ -33,7 +33,13 @@ class NetworkRunnerTest(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
         self.assertFalse((self.out / "results.jsonl").exists())
 
-    def check_direction(self, case):
+    def test_profile_requires_udp_receive(self):
+        for flag in ("--udp-batch=16", "--udp-paced", "--udp-small-packets"):
+            with self.subTest(flag=flag), patch("sys.argv", self.args + self.addresses + [flag]), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                run.main()
+
+    def check_direction(self, case, profile=False):
         calls = []
 
         class Process:
@@ -41,7 +47,7 @@ class NetworkRunnerTest(unittest.TestCase):
                 if command[0] == "ssh":
                     command = shlex.split(command[-1])[1:]
                     self.json = [{"samples": [{"bytes": 250000, "wall_ms": 200, "cpu_ms": 1}] * 2}]
-                    log.write_text("RESUME_MODE base_chained bound=1\n")
+                    log.write_text("RESUME_MODE base_chained bound=1\nUDP_BATCH 16 max_packet=1472\n")
                 else:
                     self.json = [{"bytes": 2000000}]
                 calls.append(command)
@@ -55,7 +61,8 @@ class NetworkRunnerTest(unittest.TestCase):
             def close(self):
                 pass
 
-        with patch("sys.argv", self.args + self.addresses + ["--filter", case + "/callback"]), \
+        extra = ["--udp-batch=16", "--udp-small-packets", "--udp-paced"] if profile else []
+        with patch("sys.argv", self.args + self.addresses + ["--filter", case + "/callback"] + extra), \
                 patch.object(run, "Child", Process), patch("subprocess.check_output", return_value="Linux"), \
                 patch.object(run, "binary_hash", return_value="a" * 64), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -68,11 +75,20 @@ class NetworkRunnerTest(unittest.TestCase):
             self.assertEqual(peer[0], "peer")
             self.assertEqual(target[1:7], peer[1:7])
             self.assertEqual(target[8:10], ["192.0.2.10", "192.0.2.20"])
-            self.assertEqual(peer[8:], ["192.0.2.20", "192.0.2.10"])
+            self.assertEqual(peer[8:], ["192.0.2.20", "192.0.2.10"] + extra[1:])
+            self.assertEqual("--udp-batch=16" in target,
+                             profile and target[0] == "/bench/base_io_compare")
         self.assertIn("/bench/boost_single_io", [cmd[0] for cmd in calls])
         metadata = json.loads((self.out / "metadata.json").read_text())
         self.assertEqual(metadata["network"]["peer"], "192.0.2.20")
         self.assertTrue(metadata["boost_single"])
+        if profile:
+            self.assertEqual(metadata["network"]["base_batch"], 16)
+            self.assertEqual(metadata["network"]["packet_bytes"], 256)
+            self.assertTrue(metadata["network"]["paced"])
+
+    def test_udp_receive_profile(self):
+        self.check_direction("udp_receive", profile=True)
 
     def test_receiver_listens_on_target(self):
         self.check_direction("tcp_receive")

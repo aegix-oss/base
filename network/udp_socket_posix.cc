@@ -20,10 +20,14 @@
 
 namespace base {
 
-// Single-datagram decode only. Other platforms retain the generic decoder.
-#if BASE_LINUX_ARM32_GCC ||                                            \
-    (defined(__linux__) && defined(__x86_64__) && defined(__GNUC__) && \
-     !defined(__clang__) && !defined(__ANDROID__))
+#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__) && \
+    !defined(__clang__) && !defined(__ANDROID__)
+#define BASE_UDP_PLAIN_BATCH 1
+#else
+#define BASE_UDP_PLAIN_BATCH 0
+#endif
+
+#if BASE_LINUX_ARM32_GCC || BASE_UDP_PLAIN_BATCH
 #define BASE_UDP_PLAIN_DECODE 1
 #else
 #define BASE_UDP_PLAIN_DECODE 0
@@ -380,10 +384,19 @@ UdpSocket::IoResult UdpSocket::TryReceive() {
   if (n.batch) {
     auto& batch = *n.batch;
     batch.count = 0;
+#if BASE_UDP_PLAIN_BATCH
+    // A subscription can switch to one-shot reads on the same socket.
+    // Recompute this per call and restore control capacity for those reads.
+    const bool plain = n.plain_receive && receive_;
+#endif
     for (size_t i = 0; i < batch.capacity; ++i) {
       auto& message = batch.messages[i].msg_hdr;
       message.msg_namelen = sizeof(batch.peers[i]);
+#if BASE_UDP_PLAIN_BATCH
+      message.msg_controllen = plain ? 0 : batch.controls[i].size();
+#else
       message.msg_controllen = batch.controls[i].size();
+#endif
       message.msg_flags = 0;
     }
     int count;
@@ -628,6 +641,40 @@ Status UdpSocket::DecodeReceive(int error, size_t bytes) {
 #if defined(__linux__) && (!defined(__ANDROID__) || __ANDROID_API__ >= 21)
   if (platform_->batch) {
     auto& batch = *platform_->batch;
+#if BASE_UDP_PLAIN_BATCH
+    // The socket's metadata settings are immutable. These slots never carry
+    // ancillary data or GRO segments, including after a one-shot receive.
+    if (platform_->plain_receive && receive_) {
+      const auto now = loop_.clock().Now();
+      const size_t size = options_.max_receive_packet_size;
+      for (size_t i = 0; i < batch.count; ++i) {
+        const auto& message = batch.messages[i];
+        auto address = SocketAddress::FromNative(
+            static_cast<sockaddr*>(message.msg_hdr.msg_name),
+            message.msg_hdr.msg_namelen);
+        if (!address.ok()) {
+          return address.status();
+        }
+        auto& packet = storage_.packets[i];
+        const size_t copied = std::min<size_t>(message.msg_len, size);
+        packet.payload = std::span(receive_buffer_).subspan(i * size, copied);
+        packet.peer = *address;
+        packet.info.dispatch_time = now;
+        if (local_.host().IsInitialized() && !packet.info.local_address) {
+          const auto any =
+              local_.host().IsIPv4() ? IpAddress::Any4() : IpAddress::Any6();
+          if (!(local_.host() == any)) {
+            packet.info.local_address = local_;
+          }
+        }
+        packet.payload_truncated = copied < message.msg_len;
+        packet.control_truncated = message.msg_hdr.msg_flags & MSG_CTRUNC;
+        packet.original_payload_size = message.msg_len;
+      }
+      storage_.count = batch.count;
+      return {};
+    }
+#endif
     for (size_t i = 0; i < batch.count; ++i) {
       const auto status =
           decode(batch.messages[i].msg_hdr, batch.messages[i].msg_len,

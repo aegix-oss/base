@@ -81,7 +81,8 @@ struct SocketOptions {
   SocketFeature receive_tos = SocketFeature::kDisabled;
   // Received IPv4 TTL / IPv6 hop limit, when supplied by the OS.
   SocketFeature receive_hop_limit = SocketFeature::kDisabled;
-  // Kernel receive timestamp, with its own clock domain (not loop time).
+  // PacketInfo::dispatch_time uses the EventLoop clock by default. Opt in
+  // explicitly for an additional kernel timestamp in its own clock domain.
   SocketFeature receive_timestamp = SocketFeature::kDisabled;
   // Kernel cumulative socket-drop counter, when the OS reports one.
   SocketFeature receive_drop_counter = SocketFeature::kDisabled;

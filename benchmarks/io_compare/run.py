@@ -129,6 +129,12 @@ def main():
                         help="base Executor mode (default: base_chained), ignored by other libraries")
     parser.add_argument("--filter", default="")
     parser.add_argument("--passes", type=int, default=3)
+    parser.add_argument("--udp-batch", type=int, choices=(1, 16),
+                        help="base UDP receive slots with a 1472-byte packet limit")
+    parser.add_argument("--udp-small-packets", action="store_true",
+                        help="send up to 256 bytes per UDP datagram instead of 1200")
+    parser.add_argument("--udp-paced", action="store_true",
+                        help="pace groups of three UDP datagrams within each frame")
     parser.add_argument("--resume", action="store_true", help="continue a stopped suite, preserving completed runs")
     args = parser.parse_args()
     if any(host and host.startswith("-") for host in (args.target_ssh, args.peer_ssh)):
@@ -141,6 +147,9 @@ def main():
               for period in ([1, 5, 10] if case in ["delay", "timer"] else [1])]
     if args.filter:
         groups = [g for g in groups if args.filter in "/".join(map(str, g))]
+    udp_profile = args.udp_batch or args.udp_small_packets or args.udp_paced
+    if udp_profile and {case for case, _, _ in groups} != {"udp_receive"}:
+        parser.error("UDP receive experiments require --filter udp_receive")
     network = any(case.startswith(("udp_", "tcp_")) for case, _, _ in groups)
     if network:
         if not args.target_ip or not args.peer_ip or args.target_ip == args.peer_ip:
@@ -186,6 +195,10 @@ def main():
             stdin=subprocess.DEVNULL, text=True, errors="replace")
     if network:
         metadata["network"]["peer_sha256"] = binary_hash(args.peer_ssh, args.peer_bin)
+        if udp_profile:
+            metadata["network"].update(base_batch=args.udp_batch,
+                                       packet_bytes=256 if args.udp_small_packets else 1200,
+                                       paced=args.udp_paced)
     if args.resume:
         original = json.loads((output / "metadata.json").read_text(encoding="utf-8"))
         if original.get("resume_mode") != args.resume_mode:
@@ -222,6 +235,10 @@ def main():
 
                     def start_peer(port):
                         peer_command = [args.peer_bin, *workload, str(port), args.peer_ip, args.target_ip]
+                        if args.udp_small_packets:
+                            peer_command.append("--udp-small-packets")
+                        if args.udp_paced:
+                            peer_command.append("--udp-paced")
                         return Child(remote(args.peer_ssh, peer_command), output / (key + "-peer.log"))
 
                     children = []
@@ -235,6 +252,8 @@ def main():
                             command.extend(["0", args.target_ip, args.peer_ip])
                         if library == "base" and args.resume_mode:
                             command.append("--resume-mode=" + args.resume_mode)
+                        if library == "base" and args.udp_batch:
+                            command.append(f"--udp-batch={args.udp_batch}")
                         target = Child(remote(args.target_ssh, command), output / (key + ".log"), adb)
                         children.append(target)
                         if case.endswith("_receive"):
@@ -248,6 +267,10 @@ def main():
                         if len(records) != 1:
                             raise RuntimeError("missing or duplicate target result")
                         record = records[0]
+                        if library == "base" and args.udp_batch:
+                            marker = f"UDP_BATCH {args.udp_batch} max_packet=1472"
+                            if marker not in (output / (key + ".log")).read_text(encoding="utf-8").splitlines():
+                                raise RuntimeError("base UDP batch confirmation missing")
                         if library == "base" and args.resume_mode:
                             bound = args.resume_mode == "base_chained"
                             marker = f"RESUME_MODE {args.resume_mode} bound={int(bound)}"

@@ -584,6 +584,7 @@ void ReceiveSlots(int family, size_t batch_size, bool metadata = true) {
     socket = std::move(*opened);
     REQUIRE_OK(socket->Bind(Loopback(family)));
     const auto caps = socket->capabilities();
+    REQUIRE(!caps.receive_timestamp);
     if (batch_size == 1) {
       REQUIRE(!caps.native_batch_receive);
     }
@@ -598,6 +599,10 @@ void ReceiveSlots(int family, size_t batch_size, bool metadata = true) {
         [&, caps](base::ReceiveBatch batch) {
           REQUIRE(batch.size() <= batch_size);
           for (const auto& packet : batch.packets()) {
+            REQUIRE(!packet.info.kernel_receive_time);
+            REQUIRE(packet.info.dispatch_time != base::Timestamp::Zero());
+            REQUIRE(packet.info.dispatch_time ==
+                    batch.packets().front().info.dispatch_time);
             const size_t index =
                 packet.payload.empty()
                     ? 0

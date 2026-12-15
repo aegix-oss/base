@@ -96,6 +96,29 @@ separate, and use the same interface pair and peer for all libraries.
 directory is required. The runner checks both process exit codes, complete
 sample counts, byte totals, and measured traffic. A failed run is not a result.
 
+### UDP receive experiments
+
+Use separate output directories and add `--filter udp_receive` to the two-host
+command above. The default workload sends each frame as a burst of up to
+1,200-byte datagrams. The experiments keep the payload rate at 10 Mbps and
+the frame rate at 60 fps.
+
+| Option | Applies to | Effect |
+| --- | --- | --- |
+| `--udp-small-packets` | Peer | Use at most 256 bytes per datagram, raising the rate from 1,080 to 4,920 packets/s. |
+| `--udp-paced` | Peer | Spread groups of three datagrams across the frame interval. |
+| `--udp-batch=1` | base | Limit each receive slot to 1,472 bytes and read one packet at a time. |
+| `--udp-batch=16` | base | Use the same slot size with up to 16 datagrams per native receive. Fail if native batching is unavailable. |
+
+For a batch comparison, run the two batch settings with identical peer flags
+and compare CPU time per **delivered packet**. Keep these runs separate from
+the default 65,535-byte receive configuration. The Asio adapters retain their
+usual single-packet reads. For sender sensitivity, repeat the same profile
+with a second peer and compare both absolute CPU cost and the gap to Boost.
+The runner records the profile and rejects a change when resuming a run.
+When invoking binaries directly, append the batch option to `base_io_compare`
+and the packet size and pacing options to `io_compare_peer` only.
+
 ## Measurement contract
 
 - Three passes, rotating library order for each case; cases are shuffled with a

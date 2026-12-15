@@ -1,223 +1,254 @@
-# base vs. Boost.Asio
+# base vs. Boost.Asio performance
 
-[简体中文](boost-asio-comparison.zh-CN.md) · [Project home](../README.md) · [Benchmark guide](../benchmarks/io_compare/README.md) · [Results CSV](data/boost-asio-20261214.csv) · [Measurements and analysis scripts](data/boost-asio-20261214.zip)
+2026-12-15 · C++20 Release · base `kBaseChained` · Boost.Asio 1.93.0 `io_context(1)` · [简体中文](boost-asio-comparison.zh-CN.md)
 
-2026-12-14 · C++20 Release · Boost 1.93.0 · Single-threaded `io_context(1)`
+[Summary](#summary) · [Priorities](#optimization-priorities) · [Tasks and coroutines](#tasks-and-coroutines) · [Timers](#timers) · [TCP and UDP](#tcp-and-udp) · [Chained vs. FIFO](#chained-resumption-and-fifo) · [Method](#setup-and-reproduction)
 
-**All new TCP and UDP measurements use two hosts on a real network.** See the [two-host guide](../benchmarks/io_compare/README.md#run). Sections 1–7 preserve the original seven-build baseline with loopback networking. Two-host results are reported separately and excluded from the original win rate.
+## Summary
 
-**base won 98 of 140 CPU comparisons (70%).** Cross-thread submission, batch spawn and Yield beat Boost in every round on all platforms. Network receive and child awaits on several targets were the main gaps.
+**base used less CPU than Boost in 88/140 cases (62.9%).** It won every round in 75. Cross-thread submissions, batch spawn and Yield won all 28 comparisons. Android alone had a lower mean cost for awaiting an immediately completing child.
 
-## Two-host TCP and UDP receive
+On two-host networks, base won **9/28** send and **12/28** receive cases. The longer Windows coroutine receive tests measured **-1.22%** for TCP and **+3.94%** for UDP.
 
-**Fixed sender.** The same Mac sends to Windows x64 MSVC and Linux x86-64 GCC 14.3 (KVM) in separate runs. Each receiver compares the default `kBaseChained` with its own Boost.Asio `io_context(1)`. **Negative values mean lower CPU cost for base.** Each round uses two 2 s windows. Linux has four rounds per case. Windows has eight TCP rounds and fourteen UDP rounds per case, with the order rotated across rounds.
+Each column represents one platform and toolchain. Each case has one vote based on mean CPU cost. **Negative values favor base.** 🟢 indicates at least 10% lower cost and 🔴 at least 10% higher cost. The win rate counts cases and does not estimate application-wide savings.
 
-| Receive | Windows x64 | Wins | Linux x86-64 GCC | Wins |
-| --- | ---: | ---: | ---: | ---: |
-| TCP callback | +4.64% | 2/8 | -0.19% | 2/4 |
-| TCP coroutine | 🔴 +10.64% | 4/8 | -0.52% | 1/4 |
-| UDP callback | +5.24% | 4/14 | -11.95% | 2/4 |
-| UDP coroutine | 🔴 +10.04% | 1/14 | -9.04% | 3/4 |
+### Results by platform
 
-**Cross-check with the two targets sending to one another.** Four rounds at 2 s per window and six rounds at 500 ms per window. Each column uses its own local Boost baseline.
-
-| Receive | Windows · 2 s | Windows · 500 ms | x86 GCC · 2 s | x86 GCC · 500 ms |
-| --- | ---: | ---: | ---: | ---: |
-| TCP callback | +4.26% | +3.66% | +5.64% | -11.17% |
-| TCP coroutine | 🔴 +11.66% | -0.39% | 🔴 +25.08% | +0.25% |
-| UDP callback | 🔴 +20.83% | 🔴 +24.40% | 🔴 +39.24% | 🔴 +21.98% |
-| UDP coroutine | +3.65% | -2.27% | +2.71% | 🔴 +43.46% |
-
-Each run warms up for 500 ms and pools two windows. The 10 Mbps, 60 fps workload checks the full payload and UDP sequence. Long runs require 9.9–10.1 Mbps, short runs 9.7–10.3 Mbps. The tables compare mean million cycles/s on Windows and mean single-core utilization on Linux. [Per-round CPU, bytes and rates](data/boost-asio-lan-receive-20261214.csv).
-
-**With the Mac sending, Linux TCP means are within 1% of Boost and UDP costs are 9.04%–11.95% lower.** Windows coroutine receives cost 10.64% more for TCP and 10.04% more for UDP. UDP coroutine receive won only one of fourteen rounds and remains the first priority. Results varied with the sender, particularly for Linux UDP callbacks. Network paths and host load also varied. Runs with UDP validation failures or out-of-range traffic were repeated. These numbers measure CPU cost for complete delivery and cannot establish packet loss rates.
-
-On Windows, eligible reads run after the IOCP dispatch guard retires. The new paths defer to the queue during shutdown, nested dispatch or pending pump work. Native TCP requests [suppression of the implicit handle event](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setfilecompletionnotificationmodes). Plain UDP reads skip control-message setup. Linux x86-64 GCC reuses the single-datagram decoder when ancillary data is disabled. Its TCP and epoll dispatch paths are unchanged.
-
-## 1. Original baseline win rate
-
-Five platforms produced seven builds with 20 cases each. Both Linux targets ran GCC and Clang separately. Lower mean CPU cost wins a case. Application savings depend on the workload mix.
-
-| Platform and compiler | Wins | Losses | Win rate | Won every round | Lost every round |
+| Platform | Wins / cases | Losses | Win rate | Won every round | Lost every round |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Sunxi Linux ARM32 · GCC | 12 | 8 | 60% | 8 | 4 |
-| Sunxi Linux ARM32 · Clang | 13 | 7 | 65% | 10 | 3 |
-| Linux x86-64 · GCC | 15 | 5 | 75% | 10 | 3 |
-| Linux x86-64 · Clang | 16 | 4 | 80% | 9 | 0 |
-| Sunxi Android ARMv7 | 15 | 5 | 75% | 12 | 1 |
-| macOS arm64 | 17 | 3 | 85% | 13 | 1 |
-| Windows x64 | 10 | 10 | 50% | 6 | 3 |
-| **Total** | **98** | **42** | **70%** | **68** | **15** |
+| Sunxi Linux ARM32 · GCC | 11/20 | 9 | 55.0% | 9 | 3 |
+| Sunxi Linux ARM32 · Clang | 14/20 | 6 | 70.0% | 11 | 3 |
+| Linux x86-64 · GCC | 13/20 | 7 | 65.0% | 9 | 1 |
+| Linux x86-64 · Clang | 15/20 | 5 | 75.0% | 14 | 1 |
+| Sunxi Android · ARMv7 | 14/20 | 6 | 70.0% | 12 | 4 |
+| macOS · arm64 | 16/20 | 4 | 80.0% | 15 | 1 |
+| Windows · x64 | 5/20 | 15 | 25.0% | 5 | 6 |
+| **Total** | 88/140 | 52 | 62.9% | 75 | 19 |
 
-**base beat Boost in every round of 68 cases.** macOS led at 85%, followed by Linux x86-64 Clang at 80%. Windows split its cases evenly.
+### Results by workload
 
-## 2. Coroutines and scheduling
+| Workload | Wins / cases | Losses | Win rate | Won every round | Lost every round | Rating |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Post | 13/14 | 1 | 92.9% | 13 | 1 | ⭐⭐⭐⭐⭐ |
+| Cross-thread coroutine | 7/7 | 0 | 100.0% | 7 | 0 | ⭐⭐⭐⭐⭐ |
+| Batch spawn | 7/7 | 0 | 100.0% | 7 | 0 | ⭐⭐⭐⭐⭐ |
+| Local Yield | 7/7 | 0 | 100.0% | 7 | 0 | ⭐⭐⭐⭐⭐ |
+| Await child | 1/7 | 6 | 14.3% | 1 | 5 | ⭐ |
+| Timers | 32/42 | 10 | 76.2% | 30 | 5 | ⭐⭐⭐⭐ |
+| TCP send | 3/14 | 11 | 21.4% | 0 | 1 | ⭐ |
+| TCP receive | 5/14 | 9 | 35.7% | 2 | 3 | ⭐⭐ |
+| UDP send | 6/14 | 8 | 42.9% | 3 | 2 | ⭐⭐ |
+| UDP receive | 7/14 | 7 | 50.0% | 5 | 2 | ⭐⭐⭐ |
 
-Tables show the CPU cost change for base with chained resumption relative to Boost. **Negative is better.** Child awaits and selected cases use nine rounds, other cases use three. Sunxi and x86 denote Linux ARM32 and Linux x86-64. Android denotes Sunxi Android.
+Ratings start at one star and gain a star at 25%, 50%, 75% and 90% wins. They measure neither effect size nor statistical significance.
 
-🟢 At least 20% lower cost · 🔴 At least 10% higher cost · Other cells show the value alone. Colors highlight magnitude. Wins use a zero threshold.
+The main tables cover 20 cases on each of seven configurations. Child awaits ran for nine rounds and other cases for three. Timer accuracy, follow-up experiments and FIFO comparisons are reported separately and carry no extra votes.
 
-| Workload | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
+## Optimization priorities
+
+| Priority | Focus | Test and target |
+| --- | --- | --- |
+| P0 | x86 Clang UDP callback send (+38.53%) and Android UDP callback receive (+29.56%) | Run 6 longer rounds with fixed peers. If the gap persists, isolate validation, syscall and callback costs. Target a gap ≤ 5%. |
+| P0 | Child awaits on x86 GCC, macOS and Windows | Count queue operations and resumptions on immediate completion. Target a 9-round gap below 10%. |
+| P1 | macOS TCP callback send and Sunxi Clang coroutine receive | Repeat on a stable path. Use CPU and completions per MiB to separate fragmentation, wakeups and resumption costs. |
+| P1 | Windows TCP callback receive (+11.29%) | Measure IOCP completion processing and read reissue separately. Recheck cycles per MiB. |
+| P1 | Windows timers | Reduce wakeups while keeping P95 error below 1 ms at each interval. Recheck CPU and firing counts. |
+| P1 | Linux x86 UDP receive | Test both senders and pacing patterns separately. Enable batching only where CPU per packet drops consistently. |
+| P2 | Windows TCP / UDP coroutine receive | Both longer tests met the target. Keep the current paths and monitor the 5% limit over six rounds with the same peer. |
+
+Change one factor at a time. Before retaining a change, repeat the comparison on all seven configurations to confirm the gain and check for sustained regressions elsewhere.
+
+## Tasks and coroutines
+
+base used less CPU than Boost in every round of **35/42 cases**.
+
+| Scenario | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Local Post | -2.10% | -5.92% | 🟢 -28.77% | 🟢 -33.24% | +4.40% | -7.87% | 🟢 -94.43% |
-| Cross-thread Post | 🟢 -53.69% | 🟢 -51.92% | 🟢 -76.93% | 🟢 -80.05% | 🟢 -67.37% | 🟢 -64.20% | 🟢 -83.61% |
-| Cross-thread coroutine | 🟢 -59.38% | 🟢 -64.15% | 🟢 -66.61% | 🟢 -67.22% | 🟢 -71.72% | 🟢 -78.66% | 🟢 -80.54% |
-| Batch spawn | 🟢 -73.35% | 🟢 -75.34% | 🟢 -44.62% | 🟢 -47.72% | 🟢 -95.78% | 🟢 -67.52% | 🟢 -87.38% |
-| Local Yield | 🟢 -27.48% | 🟢 -34.92% | 🟢 -29.36% | 🟢 -30.79% | 🟢 -22.15% | 🟢 -37.22% | 🟢 -84.32% |
-| Await child | +8.87% | +6.91% | 🔴 +17.14% | -1.18% | 🟢 -29.37% | 🔴 +12.82% | 🔴 +11.56% |
+| Local Post | -1.82% | -6.22% | 🟢 -27.64% | 🟢 -28.45% | +4.95% | -7.12% | 🟢 -93.96% |
+| Cross-thread Post | 🟢 -51.00% | 🟢 -51.14% | 🟢 -76.99% | 🟢 -79.93% | 🟢 -69.14% | 🟢 -78.45% | 🟢 -83.66% |
+| Cross-thread coroutine | 🟢 -58.47% | 🟢 -63.37% | 🟢 -67.29% | 🟢 -68.15% | 🟢 -70.50% | 🟢 -79.47% | 🟢 -80.89% |
+| Batch spawn | 🟢 -75.08% | 🟢 -75.15% | 🟢 -42.75% | 🟢 -48.81% | 🟢 -95.63% | 🟢 -68.10% | 🟢 -88.06% |
+| Local Yield | 🟢 -24.41% | 🟢 -32.94% | 🟢 -25.94% | 🟢 -28.83% | 🟢 -24.98% | 🟢 -37.70% | 🟢 -84.27% |
+| Await child | +9.48% | +7.58% | 🔴 +12.75% | +2.57% | 🟢 -29.33% | 🔴 +12.71% | 🔴 +13.07% |
 
-**Scheduling was the most consistent strength.** Batch spawn saved 44.62%–95.78% of CPU cost and cross-thread coroutine submission saved 59.38%–80.54%.
+Cross-thread Post reduced CPU cost by 51.00–83.66% and local Yield by 24.41–84.27%. Both Sunxi Linux builds met the under-10% gap target for child awaits. x86 GCC, macOS and Windows lost all nine rounds of that case.
 
-**Three builds missed the 10% target for immediately completing child awaits.** x86 GCC, macOS and Windows cost more than Boost in all nine rounds. Both Sunxi Linux builds met the target. Android was 29.37% below Boost and x86 Clang was 1.18% below (seven of nine rounds lower).
+## Timers
 
-## 3. Timers and networking
+**32/42 cases** used less CPU on average, including 30 that won every round. CPU cost is normalized by elapsed time. Timers advance absolute deadlines and catch up after late wakeups, so firing counts can differ.
 
-| Area | Wins | Win rate | Won every round | Lost every round | Assessment |
-| --- | ---: | ---: | ---: | ---: | --- |
-| Tasks and coroutines | 36/42 | 85.7% | 35 | 6 | Consistent scheduling gains |
-| Timer CPU | 37/42 | 88.1% | 29 | 1 | Check counts and timing error |
-| TCP / UDP send | 17/28 | 60.7% | 3 | 2 | More wins, mixed rounds |
-| TCP / UDP receive | 8/28 | 28.6% | 1 | 6 | First network priority |
-
-### Timer CPU
-
-| Workload | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
+| Scenario | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 ms callback | -6.68% | -11.47% | -13.43% | 🟢 -48.93% | -11.65% | 🟢 -28.58% | 🟢 -32.21% |
-| 5 ms callback | -8.60% | -3.99% | 🟢 -65.77% | 🟢 -55.78% | -12.02% | 🟢 -41.27% | 🔴 +10.13% |
-| 10 ms callback | +1.31% | -1.25% | -11.00% | -9.68% | -12.12% | 🟢 -33.71% | -12.94% |
-| 1 ms coroutine | -4.36% | -4.97% | 🟢 -42.66% | 🟢 -68.50% | -10.38% | 🟢 -40.58% | -9.46% |
-| 5 ms coroutine | +2.31% | -2.18% | 🟢 -46.87% | 🟢 -61.50% | -10.09% | 🟢 -45.81% | 🔴 +11.76% |
-| 10 ms coroutine | -1.70% | -0.70% | 🟢 -33.38% | +9.18% | -9.67% | 🟢 -44.96% | -9.00% |
+| 1 ms callback | -9.93% | -9.93% | 🟢 -52.13% | 🟢 -30.81% | 🟢 -14.30% | 🟢 -42.10% | 🔴 +41.11% |
+| 5 ms callback | 🟢 -13.57% | -9.04% | 🟢 -45.56% | 🟢 -35.41% | 🟢 -11.34% | 🟢 -40.66% | 🔴 +26.77% |
+| 10 ms callback | -2.89% | -5.32% | 🟢 -19.50% | 🟢 -22.79% | 🟢 -10.17% | 🟢 -40.23% | 🔴 +38.23% |
+| 1 ms coroutine | +1.62% | -4.89% | 🟢 -36.50% | 🟢 -57.26% | -7.16% | 🟢 -41.30% | 🔴 +30.61% |
+| 5 ms coroutine | +7.62% | -2.84% | 🟢 -57.13% | 🟢 -48.78% | -9.78% | 🟢 -31.23% | 🔴 +22.71% |
+| 10 ms coroutine | +4.95% | +1.75% | 🟢 -30.71% | 🟢 -33.99% | -8.73% | 🟢 -40.20% | +7.51% |
 
-Mean CPU cost was lower in 37 of 42 cases. P95 absolute error was smaller in 34.
+### P95 absolute deadline error
 
-**The x86 1 ms results are specific to this guest.** Over two 500 ms windows, base completed 990–1,063 callbacks and Boost completed 200–241. The table compares CPU usage over time. Different completion counts prevent an equal-work comparison. Both missed deadlines, as shown in the P95 table below.
+Each cell shows **base / Boost** in microseconds. Lower is better. We sort absolute errors per round, take rank ⌈0.95 × firing count⌉ and average the round P95 values equally.
 
-### TCP / UDP across all platforms (historical loopback)
-
-This historical baseline compares CPU cost across seven builds at 10 Mbps over loopback. See [two-host TCP and UDP receive](#two-host-tcp-and-udp-receive) for the latest receive measurements.
-
-**Negative values mean base used less CPU than Boost.** In this table, 🟢 marks a reduction of at least 10% and 🔴 an increase of at least 10%.
-
-| Workload | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
+| Scenario | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| TCP send · callback | +2.73% | 🔴 +25.23% | 🟢 -16.83% | 🟢 -38.77% | -1.42% | 🟢 -12.54% | 🟢 -21.61% |
-| TCP send · coroutine | -6.63% | +0.86% | -8.14% | 🔴 +14.19% | +1.31% | 🔴 +15.98% | +9.13% |
-| TCP receive · callback | 🔴 +13.53% | +5.16% | 🔴 +15.79% | +4.13% | +0.38% | -8.10% | +4.48% |
-| TCP receive · coroutine | +0.60% | +0.70% | 🔴 +93.92% | 🟢 -22.98% | -0.91% | +7.67% | 🔴 +24.74% |
-| UDP send · callback | +1.67% | -5.13% | +6.94% | -8.53% | -2.97% | 🟢 -25.09% | +1.35% |
-| UDP send · coroutine | -4.06% | -7.48% | 🟢 -26.28% | -5.04% | -1.53% | -8.83% | +9.51% |
-| UDP receive · callback | +0.58% | +3.90% | 🔴 +40.95% | 🔴 +12.37% | +1.76% | 🟢 -21.33% | 🔴 +12.61% |
-| UDP receive · coroutine | -3.68% | +2.76% | -1.14% | -0.50% | +0.44% | 🟢 -42.53% | 🔴 +13.42% |
+| 1 ms callback | 164 / 194 | 144 / 196 | 29,364 / 1,084,144 | 39,547 / 1,157,491 | 57 / 71 | 313 / 497 | 453 / 14,166 |
+| 5 ms callback | 186 / 292 | 196 / 219 | 28,249 / 111,086 | 34,487 / 192,076 | 215 / 267 | 1,243 / 1,244 | 504 / 13,797 |
+| 10 ms callback | 211 / 219 | 182 / 207 | 27,469 / 34,999 | 23,402 / 96,086 | 209 / 225 | 2,172 / 2,080 | 534 / 13,441 |
+| 1 ms coroutine | 183 / 226 | 159 / 185 | 33,406 / 1,136,234 | 51,851 / 1,188,371 | 68 / 66 | 542 / 391 | 427 / 14,433 |
+| 5 ms coroutine | 211 / 223 | 200 / 254 | 55,862 / 199,161 | 24,674 / 126,870 | 177 / 236 | 1,368 / 1,271 | 722 / 11,197 |
+| 10 ms coroutine | 278 / 279 | 241 / 244 | 37,867 / 56,999 | 22,743 / 40,373 | 195 / 225 | 2,185 / 2,110 | 384 / 11,438 |
 
-Send cost less on average in 17 of 28 cases. Only three cost less in every round. Sunxi Clang callback TCP send was 25.23% higher, with higher costs in all three rounds.
+base had lower P95 error in 37/42 cases. Windows spent more CPU in all six cases and kept P95 below 1 ms across all six. macOS used less CPU in all six, with a larger P95 in four.
 
-**Receive cost more than Boost in 20 of 28 cases.** On x86 GCC, coroutine TCP receive cost 93.92% more, about 0.96% versus 0.49% of one core over just three rounds. Windows cost 24.74% more, with higher costs in seven of nine rounds.
+### Firing counts on the Linux x86 VM
 
-CPU cost at a fixed traffic rate does not establish peak throughput.
+Cells show **base / Boost** mean firings per round across both windows. The large difference in work completed at 1 ms makes elapsed-time CPU a poor proxy for per-firing cost.
 
-## 4. Ratings and optimization priorities
+| Build | 1 ms callback | 5 ms callback | 10 ms callback | 1 ms coroutine | 5 ms coroutine | 10 ms coroutine |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86 GCC | 1,000 / 218 | 198 / 200 | 100 / 100 | 980 / 216 | 200 / 203 | 100 / 100 |
+| x86 Clang | 1,020 / 180 | 201 / 169 | 100 / 104 | 1,006 / 180 | 201 / 189 | 100 / 100 |
 
-| Capability | Rating | Wins | Win rate |
+## TCP and UDP
+
+**21/56 cases** used less CPU on average, including 10 that won every round. All 56 cases used two hosts at 10 Mbps of application data and 60 frames/s. Each frame was sent in a burst, with UDP datagrams capped at 1,200 bytes.
+
+| Scenario | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TCP send · callback | +7.37% | +0.25% | 🔴 +11.21% | -6.63% | -2.74% | 🔴 +55.36% | 🔴 +12.12% |
+| TCP send · coroutine | +3.22% | 🟢 -16.76% | +0.91% | 🔴 +21.36% | +1.86% | +1.31% | +2.56% |
+| TCP receive · callback | +1.21% | -0.24% | -4.60% | 🟢 -11.80% | 🔴 +16.12% | 🔴 +12.98% | +3.85% |
+| TCP receive · coroutine | +9.16% | 🔴 +10.60% | +8.80% | -8.99% | +3.44% | -9.06% | +1.16% |
+| UDP send · callback | -5.41% | +2.75% | +3.36% | 🔴 +38.53% | +0.94% | 🟢 -27.36% | +4.34% |
+| UDP send · coroutine | +9.98% | -1.81% | -3.79% | 🔴 +10.58% | 🟢 -13.87% | 🟢 -26.28% | +4.02% |
+| UDP receive · callback | -8.44% | -5.48% | 🔴 +11.01% | +8.33% | 🔴 +29.56% | 🟢 -22.69% | +2.49% |
+| UDP receive · coroutine | -2.37% | 🔴 +17.73% | 🔴 +21.15% | 🟢 -12.36% | -9.86% | 🟢 -13.65% | 🔴 +12.58% |
+
+**22/56 cases were within 5% on average.** base won all rounds in 10, lost all rounds in 8 and split the rounds in the other 38. UDP callback sends on x86 Clang and UDP callback receives on Android cost more than Boost in every round.
+
+The largest gap was macOS TCP callback send (+55.36%). CPU ranged from 1.16%–2.67% of one core for base and 1.15%–1.36% for Boost. The Mac link required multiple retries. Confirm the gap on a stable link.
+
+### Windows receive follow-up
+
+Each case ran for six rounds of 2 × 2 seconds with a Linux x86 GCC sender. CPU is measured in million cycles/s. The coroutine receive target allows up to 5% higher mean cost than Boost and is evaluated here.
+
+| Scenario | base | Boost | vs. Boost | Wins | 5% target |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TCP receive · coroutine | 8.97 | 9.08 | -1.22% | 3/6 | Met |
+| UDP receive · coroutine | 20.44 | 19.67 | +3.94% | 1/6 | Met |
+| TCP receive · callback | 8.52 | 7.65 | 🔴 +11.29% | 1/6 | — |
+
+Both coroutine means met the target. UDP won just one round, so repeat it at different times. TCP callback receive lost five of six rounds and merits a separate investigation.
+
+TCP coroutine receives averaged **250 / 261 reads per round** and **7.52 / 7.62 million cycles/MiB** in base / Boost order. A TCP read may span part of a frame or multiple frames.
+
+### UDP sender sensitivity on Linux x86 GCC
+
+Cells show base CPU as a fraction of one core and the change against Boost under the same conditions. Each profile ran for three rounds. Paced senders spread groups of three datagrams across the frame interval.
+
+| Sender | Delivery | Callback receive | Coroutine receive |
 | --- | --- | ---: | ---: |
-| Local and cross-thread Post | ⭐⭐⭐⭐⭐ | 13/14 | 92.9% |
-| Cross-thread coroutine | ⭐⭐⭐⭐⭐ | 7/7 | 100% |
-| Batch spawn | ⭐⭐⭐⭐⭐ | 7/7 | 100% |
-| Local Yield | ⭐⭐⭐⭐⭐ | 7/7 | 100% |
-| Await child | ⭐⭐ | 2/7 | 28.6% |
-| Timer CPU | ⭐⭐⭐⭐ | 37/42 | 88.1% |
-| TCP / UDP send | ⭐⭐⭐ | 17/28 | 60.7% |
-| TCP / UDP receive | ⭐⭐ | 8/28 | 28.6% |
+| Windows | Frame burst | 0.643% (+11.01%) | 0.615% (+21.15%) |
+| macOS | Frame burst | 1.164% (+4.89%) | 1.302% (+12.16%) |
+| Windows | Paced | 1.156% (-0.70%) | 1.285% (-3.63%) |
+| macOS | Paced | 1.582% (-3.16%) | 1.696% (+7.59%) |
 
-Stars summarize CPU win rates across builds. Below 25% earns one star. Rates of at least 25%, 50%, 75% and 90% earn two through five stars respectively. Each case counts equally. Ratings do not measure the size or statistical significance of a difference.
+Pacing narrowed the gap between senders but increased absolute CPU use for both receive modes with both senders. Keep pacing as a diagnostic option.
 
-### Recommended next steps
+The absolute gap in base CPU between senders was **0.520 / 0.687 percentage points** for bursts and **0.426 / 0.410 percentage points** for paced delivery, in callback / coroutine order. Both the network path and host scheduling can affect this difference.
 
-| Priority | Area | Targets | Goal and validation |
-| --- | --- | --- | --- |
-| P0 | Child awaits | x86 GCC, macOS, Windows | Aim for a gap below 10% over nine paired rounds and parity or better on x86. Measure frame allocation and recycling, handoff and result delivery separately. Retest `Task<void>` and batch spawn. |
-| P0 | Coroutine TCP receive | x86 GCC, Windows | Aim for a gap below 10%. Extend x86 GCC to nine rounds and sample longer on Windows. Hold received bytes constant and compare CPU per MiB, wakeups and read counts for callbacks and coroutines. |
-| P1 | Callback UDP receive | x86 GCC, Windows | Reduce CPU per packet. Keep packet size and rate fixed and check packets per read, loss and reordering. |
-| P1 | Yield | Windows, Sunxi GCC | Eliminate the overhead relative to FIFO. Measure posting, dequeue and resumption separately. |
-| P1 | 1 ms timers | x86 GCC, x86 Clang | Check completion counts under low load. Report CPU per firing and P95 error together. |
+### UDP batch receive on Linux x86 GCC
 
-Change one factor at a time and rerun all seven builds across the five platforms. Check child awaits, batch spawn, Yield and network costs on the other targets. Retain the original rounds and extend short runs when the direction varies.
+Windows sent frame bursts of up to 256 bytes per datagram, about 4,920 packets/s. Both variants used 1,472-byte receive slots. Only the maximum batch size changed. Values are mean CPU ns per delivered packet over nine rounds.
 
-## 5. Chained resumption versus FIFO
+| Scenario | One packet | Up to 16 | vs. single | Batch wins |
+| --- | ---: | ---: | ---: | ---: |
+| UDP receive · callback | 1,778.6 | 1,781.2 | +0.14% | 5/9 |
+| UDP receive · coroutine | 1,963.1 | 1,812.7 | -7.66% | 5/9 |
 
-**Keep `kBaseChained` as the default.** Chained resumption cost less than `kCorralFifo` in 53 of 77 cases in the same binaries. It won all 63 child-await rounds, saving 14.84%–55.73% on average across builds.
+Batching won only five rounds in either mode. The median paired change for coroutines was -1.17%. One expensive single-packet round strongly influenced the mean. Keep batching opt-in.
 
-| Build | Chained wins vs FIFO | Below FIFO every round |
-| --- | ---: | ---: |
-| Sunxi GCC | 7/11 | 3 |
-| Sunxi Clang | 9/11 | 5 |
-| x86 GCC | 10/11 | 4 |
-| x86 Clang | 6/11 | 4 |
-| Android | 8/11 | 4 |
-| macOS | 6/11 | 5 |
-| Windows | 7/11 | 2 |
+This is a base-only comparison. The main tests used the default single slot of 65,535 bytes. Use the 1,472-byte configuration only when the workload respects that datagram limit.
+
+## Chained resumption and FIFO
+
+This section compares two base policies. **Negative values favor the default `kBaseChained` over `kCorralFifo`.** **48/77 cases** used less CPU on average, including 26 that won every round.
+
+**Keep chained resumption as the default.** It won 21/21 cross-thread coroutine, batch spawn and child-await comparisons combined. It won only 11/28 coroutine network cases. Validate network-heavy applications with their own traffic.
 
 ### Awaiting an immediately completing child
 
-Windows uses cycles per operation. Other systems use CPU ns per operation. This workload repeatedly awaits an integer result without suspending for I/O. On x86 GCC, `Task<void>` keeps the regular await path.
+| Build | Unit | Chained | FIFO | Boost | Chained vs. FIFO | Chained vs. Boost |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Sunxi GCC | ns/op | 292.36 | 559.37 | 267.04 | 🟢 -47.73% | +9.48% |
+| Sunxi Clang | ns/op | 332.49 | 631.97 | 309.06 | 🟢 -47.39% | +7.58% |
+| x86 GCC | ns/op | 11.60 | 19.54 | 10.29 | 🟢 -40.64% | 🔴 +12.75% |
+| x86 Clang | ns/op | 10.76 | 24.88 | 10.49 | 🟢 -56.74% | +2.57% |
+| Android | ns/op | 140.46 | 295.79 | 198.76 | 🟢 -52.51% | 🟢 -29.33% |
+| macOS | ns/op | 22.69 | 27.29 | 20.13 | 🟢 -16.87% | 🔴 +12.71% |
+| Windows | cycles/op | 72.42 | 87.56 | 64.05 | 🟢 -17.29% | 🔴 +13.07% |
 
-| Build | Rounds | Chained | Boost | FIFO | vs Boost | vs FIFO |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Sunxi GCC | 9 | 290.52 | 266.85 | 556.95 | +8.87% | 🟢 -47.84% |
-| Sunxi Clang | 9 | 333.97 | 312.37 | 634.78 | +6.91% | 🟢 -47.39% |
-| x86 GCC | 9 | 11.38 | 9.71 | 19.05 | 🔴 +17.14% | 🟢 -40.27% |
-| x86 Clang | 9 | 9.93 | 10.05 | 22.44 | -1.18% | 🟢 -55.73% |
-| Android | 9 | 140.45 | 198.84 | 294.46 | 🟢 -29.37% | 🟢 -52.30% |
-| macOS | 9 | 22.16 | 19.64 | 26.30 | 🔴 +12.82% | -15.72% |
-| Windows | 9 | 70.66 | 63.34 | 82.97 | 🔴 +11.56% | -14.84% |
+Chained resumption won all 63 paired child-await rounds, reducing mean cost by 16.87–56.74% across builds. An immediately completing child can avoid queueing. Yield still waits for the next loop turn, and timers and sockets also pay for wakeups and I/O.
 
-Neither batch spawn nor child awaits collect timer errors. The shared recorder skips the unused error buffer for these two workloads so its capacity does not change coroutine frame placement with the sample duration. All builds use this rule for both base and Boost.
+### CPU change from FIFO to chained resumption
 
-### CPU cost of chained resumption relative to FIFO
-
-This table uses `kCorralFifo` as the denominator for `kBaseChained`. Each run creates the executor in the requested mode and checks the binding marker after completion. Callback workloads omit the FIFO comparison.
-
-| Workload | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
+| Scenario | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Local Yield | +4.34% | -3.10% | -0.11% | +1.84% | -5.32% | +4.99% | +5.73% |
-| Cross-thread coroutine | -4.78% | -4.47% | -3.99% | -10.81% | -9.45% | -2.41% | -0.20% |
-| Batch spawn | -10.40% | -5.69% | -10.60% | -16.67% | -11.60% | -2.55% | -1.77% |
-| Await child | 🟢 -47.84% | 🟢 -47.39% | 🟢 -40.27% | 🟢 -55.73% | 🟢 -52.30% | -15.72% | -14.84% |
-| 1 ms coroutine | -2.95% | +1.44% | -5.40% | 🟢 -41.21% | +1.62% | -5.77% | -5.26% |
-| 5 ms coroutine | +1.53% | -2.02% | -0.84% | -0.57% | +0.85% | 🔴 +16.70% | +1.80% |
-| 10 ms coroutine | +4.18% | -0.17% | 🟢 -29.73% | +1.28% | +0.88% | 🟢 -22.77% | -1.74% |
-| TCP send · coroutine | -3.02% | -8.10% | -7.39% | -6.86% | -0.11% | +5.92% | +3.25% |
-| TCP receive · coroutine | +1.31% | -0.30% | -2.69% | 🔴 +20.65% | -0.84% | 🔴 +10.01% | +3.96% |
-| UDP send · coroutine | -2.12% | +0.93% | 🟢 -21.63% | +6.20% | -0.77% | +1.65% | -2.81% |
-| UDP receive · coroutine | -0.49% | -2.56% | +4.23% | 🔴 +19.67% | -0.80% | -15.67% | -8.85% |
+| Cross-thread coroutine | -4.20% | -4.51% | -5.54% | 🟢 -10.12% | -8.94% | -2.60% | -0.64% |
+| Batch spawn | -9.47% | -5.70% | -8.24% | 🟢 -19.20% | 🟢 -11.51% | -5.26% | -0.98% |
+| Local Yield | +4.31% | -2.92% | +0.32% | -1.55% | -1.86% | +4.29% | +6.49% |
+| Await child | 🟢 -47.73% | 🟢 -47.39% | 🟢 -40.64% | 🟢 -56.74% | 🟢 -52.51% | 🟢 -16.87% | 🟢 -17.29% |
+| 1 ms coroutine | -0.69% | -0.71% | -9.50% | 🟢 -30.05% | +5.55% | -0.30% | -1.07% |
+| 5 ms coroutine | -0.95% | -8.15% | 🔴 +48.59% | +3.76% | -2.16% | 🔴 +33.83% | 🔴 +10.34% |
+| 10 ms coroutine | 🟢 -11.45% | +3.37% | 🔴 +20.67% | -1.31% | -2.83% | +0.71% | -0.39% |
+| TCP send · coroutine | 🔴 +25.05% | 🟢 -13.68% | 🟢 -10.70% | 🔴 +13.24% | +0.57% | -1.54% | +4.59% |
+| TCP receive · coroutine | +4.90% | +8.04% | 🟢 -16.42% | 🟢 -19.93% | +0.02% | 🔴 +18.64% | -4.87% |
+| UDP send · coroutine | 🔴 +21.19% | -3.38% | -5.60% | +1.21% | -8.39% | +9.93% | +7.58% |
+| UDP receive · coroutine | -1.43% | +3.24% | 🔴 +32.72% | 🟢 -20.18% | +4.63% | 🔴 +14.37% | +5.98% |
+| Chained wins | 7/11 | 8/11 | 7/11 | 8/11 | 7/11 | 5/11 | 6/11 |
 
-**Yield depends on the reference.** Mean cost was below Boost on every build. Against FIFO, chained Yield cost more in every round on Windows and Sunxi GCC, averaging 5.73% and 4.34% more respectively.
+| Workload | Wins / cases | Losses | Win rate | Won every round | Lost every round |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tasks and coroutines | 24/28 | 4 | 85.7% | 22 | 3 |
+| Timers | 13/21 | 8 | 61.9% | 1 | 1 |
+| TCP and UDP | 11/28 | 17 | 39.3% | 3 | 3 |
+| Total | 48/77 | 29 | 62.3% | 26 | 7 |
 
-Chained resumption can avoid queue operations for an immediately completing child. Eligible builds allow one direct handoff. Yield still posts to the next event loop turn. Timer and network costs also include waiting, wakeups and socket operations, so the gains for ready children do not transfer directly to these cases.
+## Setup and reproduction
 
-## 6. Timer P95 absolute error
+Measurements used the 2026-12-15 working tree at `8ecc05b` with staged and unstaged changes. The base and Boost adapters and the peer used the same benchmark sources.
 
-Each cell shows **base chained / Boost** in µs. Lower is better. Within each round, sort the absolute differences from scheduled deadlines and take the value at one-based rank ⌈0.95 × sample count⌉. Average these P95 values across rounds. Timer errors are separate from CPU counts.
+### Compiler choice
 
-| Workload | Sunxi GCC | Sunxi Clang | x86 GCC | x86 Clang | Android | macOS | Windows |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 ms callback | 186.3 / 214.0 | 165.0 / 225.5 | 31946.5 / 1112420.8 | 24967.5 / 1137420.7 | 55.9 / 66.2 | 480.5 / 311.7 | 435.7 / 13943.1 |
-| 5 ms callback | 175.3 / 209.2 | 204.5 / 208.2 | 25308.4 / 85172.9 | 23367.3 / 70633.8 | 214.8 / 224.5 | 1201.9 / 1149.9 | 933.7 / 13460.9 |
-| 10 ms callback | 213.5 / 229.0 | 194.8 / 214.4 | 24091.3 / 24588.8 | 21373.8 / 22350.8 | 214.5 / 228.3 | 2155.2 / 2194.9 | 482.9 / 14255.6 |
-| 1 ms coroutine | 179.6 / 194.8 | 195.2 / 182.2 | 22544.8 / 1057022.3 | 25329.7 / 1071644.0 | 58.1 / 66.0 | 284.6 / 467.2 | 412.5 / 14069.9 |
-| 5 ms coroutine | 223.9 / 218.7 | 207.3 / 237.3 | 32883.5 / 73172.1 | 23429.3 / 100703.8 | 245.7 / 180.6 | 1180.8 / 1278.4 | 763.6 / 11916.8 |
-| 10 ms coroutine | 230.5 / 233.5 | 211.8 / 287.1 | 24537.4 / 21150.9 | 22148.6 / 20819.2 | 241.3 / 224.9 | 2116.6 / 2183.5 | 574.4 / 11140.1 |
+Counts below show where the Clang build of base used less CPU than the GCC build on the same device. They use absolute costs, with all cases in each group as the denominator.
 
-## 7. Compiler selection and test conditions
+| Linux platform | Tasks and coroutines | Timers | TCP and UDP | Total |
+| --- | ---: | ---: | ---: | ---: |
+| Sunxi ARM32 | 1/6 | 5/6 | 3/8 | 9/20 |
+| x86-64 | 3/6 | 4/6 | 4/8 | 11/20 |
 
-**Compiler choice** · Comparing absolute base costs, Clang beat GCC on 14/20 x86 cases and 8/20 Sunxi cases. Fresh standalone native Linux x86-64 builds prefer `clang++` when available and otherwise use CMake’s default compiler. Explicit selections, existing builds, parent projects and cross toolchains retain control. GCC and Clang share the same C++20 and standard library checks. A failed check does not trigger a compiler switch. GCC used less CPU for x86 Yield, cross-thread coroutine submission and batch spawn.
+A fresh standalone native Linux x86-64 configuration prefers `clang++` when available. Explicit selections, existing builds, parent projects and cross toolchains keep their settings. Both compilers require C++20. The x86 builds also differ in their standard libraries, so these measurements cannot isolate compiler effects.
 
-Percentages use unrounded means and the formula `(chained mean / reference mean − 1) × 100%`. The CSV lists the round count and paired wins for each case.
+### Builds and network peers
 
-- 1353 valid measurements. Each case runs three rounds with a rotating starting position. Nine rounds include six additional rounds for child awaits on all builds, batch spawn on x86 GCC, Yield and coroutine TCP receive on macOS and Windows, coroutine TCP send on macOS, and the 5 ms coroutine timer, callback TCP receive and coroutine UDP receive on Windows. Short timer and network runs are sensitive to scheduling. All valid outliers are retained.
-- Task workloads use a 300 ms warmup and two 400 ms windows. Timers and networking use a 500 ms warmup and two 500 ms windows. Pool both windows before normalizing by operations or wall time, then weight rounds equally. Windows uses cycles/op and million cycles/s. Other systems use CPU ns/op and percent of one core. Compare absolute values only within the same units.
-- Loopback traffic targets 10 Mbps at 60 fps. Each peer must process 3,125,000 bytes. The combined rate over both sample windows must be between 9.7 and 10.3 Mbps. Observed rates ranged from 9.765 to 10.282 Mbps. There were 2 retries for out-of-range traffic.
-- Sunxi Linux uses the OpenWrt 23.05.5 musl sysroot, libstdc++ and static linking for Cortex-A7 hard-float with GCC 12.3 or Clang 19.1.7. Linux x86-64 uses an 8-vCPU KVM guest with GCC 14.3 and static libstdc++ or Clang 19.1.7 and libc++. Zig 0.14.1 supplies Clang. The standard libraries differ on x86, so the measurements cannot isolate the compiler effect.
-- Sunxi Android uses NDK r27d, armeabi-v7a and API 31. macOS uses Apple Clang 16 on arm64. Windows uses MSVC x64 with `/O2 /Ob2`. Other builds use `-O3`. Only workloads with Boost equivalents are included. See [shared workloads](../benchmarks/io_compare/workload.h) and [coroutine cases](../benchmarks/io_compare/coroutine_extra.h).
-- Extract the archive and run `python compute.py` to validate records and rebuild `comparison.csv`. The IDs `linux` and `sunidle` denote Sunxi Linux GCC and Clang. The IDs `gcc` and `clang` denote the two x86 Linux builds. The CSV includes absolute costs, ratios, rounds and paired win counts.
+| Target | Toolchain | Network peer |
+| --- | --- | --- |
+| Sunxi Linux ARM32 | OpenWrt 23.05.5 · Cortex-A7 hard-float · GCC 12.3 / Clang 19.1.7 · musl · libstdc++ | Windows |
+| Linux x86-64 | KVM · 8 vCPU · GCC 14.3 + static libstdc++ / Clang 19.1.7 + libc++ | Windows |
+| Sunxi Android | NDK r27d · armeabi-v7a · API 31 | Windows |
+| macOS | arm64 · Apple Clang 16 | Linux x86 GCC |
+| Windows | x64 · MSVC · `/O2 /Ob2` | Linux x86 GCC |
+
+The table lists the main network peers. Linux Clang came from Zig 0.14.1. Non-Windows builds used `-O3`. The x86 sender experiment also used a Mac.
+
+### Sampling and calculation
+
+- The main suite includes 1,197 valid measurements including FIFO. Implementations rotated in order. Both windows were pooled before normalization and each round received equal weight. Percentage changes use unrounded means in `(base mean / reference mean − 1) × 100%`.
+- Tasks used a 300 ms warm-up and 2 × 400 ms samples, measured in CPU ns/op including producer CPU for cross-thread submissions. Timers and network tests used a 500 ms warm-up and 2 × 500 ms samples, measured as a percentage of one core. Windows used cycles/op and million cycles/s respectively. Absolute costs in different units are not comparable.
+- Network costs cover only the target process, including payload generation or verification. The endpoints check the full byte stream or UDP sequence, allowing a final second for completion. Short runs required 3,125,000 bytes and 9.7–10.3 Mbps over both windows, with 9.733–10.297 Mbps observed. Long Windows runs required 6,875,000 bytes and 9.9–10.1 Mbps.
+- Incomplete and off-rate runs were repeated. CPU variation in valid runs was retained. Results describe successful delivery at fixed load. They cannot establish peak throughput, packet loss rates or system interrupt costs. UDP uses application dispatch time with kernel receive timestamps disabled by default.
+
+With the listed peers, 420 of 551 network attempts passed validation, including FIFO. macOS completed 60/160, Sunxi GCC 60/82 and Sunxi Clang 60/69. The other four builds completed 60/60 each. Off-rate traffic, timeouts and payload errors all trigger retries, so these ratios do not measure packet loss.
+
+[Two-host instructions](../benchmarks/io_compare/README.md#run) · [UDP options](../benchmarks/io_compare/README.md#udp-receive-experiments) · [Shared workload](../benchmarks/io_compare/workload.h) · [Coroutine cases](../benchmarks/io_compare/coroutine_extra.h)

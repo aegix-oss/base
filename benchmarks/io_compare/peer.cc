@@ -1,5 +1,7 @@
 #include "common.h"
 
+#include <string_view>
+
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
@@ -27,6 +29,53 @@ void Close(Fd fd) {
 struct OwnedSocket {
   Fd fd = kInvalid;
   ~OwnedSocket() { if (fd != kInvalid) Close(fd); }
+};
+
+// Keep the default burst fixture unchanged. A paced group can be less than
+// one Windows scheduler tick apart, so use a high-resolution timer for both
+// frame and group deadlines in that experiment.
+class SendClock {
+ public:
+  explicit SendClock(bool paced) {
+#ifdef _WIN32
+    if (paced) {
+      timer_ = CreateWaitableTimerExW(nullptr, nullptr,
+                                      CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                      TIMER_MODIFY_STATE | SYNCHRONIZE);
+      Require(timer_ != nullptr, "paced UDP requires a high-resolution timer");
+    }
+#else
+    (void)paced;
+#endif
+  }
+  SendClock(const SendClock&) = delete;
+  SendClock& operator=(const SendClock&) = delete;
+  ~SendClock() {
+#ifdef _WIN32
+    if (timer_) CloseHandle(timer_);
+#endif
+  }
+  void Wait(Time deadline) {
+#ifdef _WIN32
+    if (timer_) {
+      const auto ticks = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             deadline - Clock::now()).count() / 100;
+      if (ticks <= 0) return;
+      LARGE_INTEGER due;
+      due.QuadPart = -ticks;
+      Require(SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE) &&
+                  WaitForSingleObject(timer_, INFINITE) == WAIT_OBJECT_0,
+              "paced UDP timer failed");
+      return;
+    }
+#endif
+    std::this_thread::sleep_until(deadline);
+  }
+
+ private:
+#ifdef _WIN32
+  HANDLE timer_ = nullptr;
+#endif
 };
 
 sockaddr_in Address(in_addr host, uint16_t port) {
@@ -86,10 +135,15 @@ void SendAll(Fd fd, const std::byte* data, size_t size,
   } while (offset != size);
 }
 
-void Run(const Options& options) {
+void Run(const Options& options, bool small_packets, bool paced) {
   std::cout << "PEER_CPU " << PinThread(0) << std::endl;
   const bool udp = options.test.starts_with("udp_");
   const bool sender = options.test.ends_with("_receive");
+  Require((!small_packets && !paced) || (udp && sender),
+          "UDP traffic options require udp_receive");
+  // The 20,833/20,834-byte frames leave space for the 16-byte header
+  // in the last datagram with either packet size.
+  const size_t packet_size = small_packets ? 256 : 1200;
   OwnedSocket socket{::socket(AF_INET, udp ? SOCK_DGRAM : SOCK_STREAM, 0)};
   Require(socket.fd != kInvalid, "peer socket failed");
   Configure(socket.fd, !udp);
@@ -123,15 +177,20 @@ void Run(const Options& options) {
   }
   std::array<std::byte, 65535> buffer;
   if (sender) {
+    SendClock clock(paced);
     const auto start = Clock::now() + 50ms;
     uint64_t sequence = 0;
     for (uint64_t frame = 0; frame < options.Frames(); ++frame) {
-      std::this_thread::sleep_until(FrameTime(start, frame));
+      clock.Wait(FrameTime(start, frame));
       const auto size = FrameSize(frame);
       Fill(buffer.data(), size, FrameEnd(frame));
       for (size_t offset = 0; offset < size;) {
-        const auto count = udp ? std::min<size_t>(1200, size - offset) : size;
+        const auto count = udp ? std::min(packet_size, size - offset) : size;
         if (udp) {
+          if (paced && offset && offset % (3 * packet_size) == 0) {
+            clock.Wait(FrameTime(start, frame) + std::chrono::nanoseconds(
+                offset * 1000000000ull / (60 * size)));
+          }
           Store64(buffer.data() + offset, sequence++);
           Store64(buffer.data() + offset + 8, FrameEnd(frame) + offset);
         }
@@ -169,7 +228,18 @@ int main(int argc, char** argv) {
     WSADATA data{};
     io_compare::Require(WSAStartup(MAKEWORD(2, 2), &data) == 0, "WSAStartup failed");
 #endif
-    Run(io_compare::Options::Parse(argc, argv));
+    bool small_packets = false, paced = false;
+    while (argc > 10) {
+      const std::string_view arg(argv[--argc]);
+      if (arg == "--udp-small-packets" && !small_packets) {
+        small_packets = true;
+      } else if (arg == "--udp-paced" && !paced) {
+        paced = true;
+      } else {
+        throw std::invalid_argument("invalid or duplicate peer option");
+      }
+    }
+    Run(io_compare::Options::Parse(argc, argv), small_packets, paced);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
