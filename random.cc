@@ -15,6 +15,7 @@
 #elif defined(__linux__) || defined(__ANDROID__)
 #include <sys/random.h>
 #elif defined(__APPLE__)
+#include <sys/random.h>
 #include <unistd.h>
 #endif
 

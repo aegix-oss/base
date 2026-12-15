@@ -2,6 +2,7 @@
 #define BASE_COROUTINE_DELAYED_AWAITER_H_
 
 #include <corral/Task.h>
+#include <exception>
 
 #include <optional>
 #include <stdexcept>

@@ -1,5 +1,6 @@
 #ifndef BASE_COROUTINE_YIELD_H_
 #define BASE_COROUTINE_YIELD_H_
+#include <exception>
 
 #if defined(_WIN32)
 // Windows defines a legacy function-like Yield() macro. Include it once and
