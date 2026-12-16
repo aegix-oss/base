@@ -16,6 +16,7 @@
 #include <windows.h>
 #elif defined(__linux__) || defined(__APPLE__)
 #include <pthread.h>
+#include <unistd.h>
 #endif
 
 using namespace std::chrono_literals;
@@ -511,7 +512,20 @@ void RunEntry() {
   LogicError([&] { executor.Run([] {}); });
 }
 
+void ExecutorNames() {
+#if defined(_WIN32)
+  const auto pid = GetCurrentProcessId();
+#else
+  const auto pid = getpid();
+#endif
+  const auto expected = "worker_" + std::to_string(pid);
+  REQUIRE(base::Executor().thread_name() == expected);
+  REQUIRE(base::Executor("").thread_name() == expected);
+  REQUIRE(base::Executor("custom").thread_name() == "custom");
+}
+
 int main() {
+  ExecutorNames();
   RunEntry();
   IdleControlRequests();
   CurrentExecutorLookup();

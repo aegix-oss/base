@@ -1,11 +1,26 @@
 #include "base/executor.h"
 
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "base/check.h"
 #include "base/logging.h"
 #include "base/thread_utils.h"
 
 namespace base {
 namespace {
+std::string DefaultThreadName() {
+#if defined(_WIN32)
+  const auto pid = _getpid();
+#else
+  const auto pid = getpid();
+#endif
+  return "worker_" + std::to_string(pid);
+}
+
 class CurrentExecutorGuard {
  public:
   CurrentExecutorGuard(Executor*& current, Executor* executor) noexcept
@@ -26,7 +41,8 @@ Executor::Executor(std::string thread_name)
                                       : CoroutineResumeMode::kCorralFifo) {}
 
 Executor::Executor(std::string thread_name, CoroutineResumeMode mode)
-    : thread_name_(std::move(thread_name))
+    : thread_name_(thread_name.empty() ? DefaultThreadName()
+                                       : std::move(thread_name))
 #if BASE_ENABLE_COROUTINES
       ,
       resume_mode_(mode)
@@ -116,13 +132,11 @@ std::exception_ptr Executor::Drive(void (*entry)(void*), void* context) {
 #endif
   std::exception_ptr failure;
   try {
-    if (!thread_name_.empty()) {
-      try {
-        SetThreadName(thread_name_.c_str());
-      } catch (...) {
-        LOGW("Executor '{}' ({}) could not set its thread name", thread_name_,
-             static_cast<const void*>(this));
-      }
+    try {
+      SetThreadName(thread_name_.c_str());
+    } catch (...) {
+      LOGW("Executor '{}' ({}) could not set its thread name", thread_name_,
+           static_cast<const void*>(this));
     }
     auto bound = owned_loop->Bind();
     if (!bound.ok()) {

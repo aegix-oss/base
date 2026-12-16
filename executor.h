@@ -40,7 +40,7 @@ namespace base {
 // check does not protect submissions racing with shutdown.
 class Executor final {
  public:
-  // Optional UTF-8 diagnostic name. Empty preserves the thread's OS name.
+  // Optional UTF-8 diagnostic name. Empty defaults to worker_<process ID>.
   // Run names the caller; Start names only the worker. Naming
   // is best effort and subject to OS limits. The original name is not restored.
   // Defaults to kBaseChained with coroutine support, kCorralFifo otherwise.

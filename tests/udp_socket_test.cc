@@ -823,7 +823,12 @@ void CoroutineOperations(base::CoroutineResumeMode mode) {
       REQUIRE(!std::get<0>(result));
       auto sent = co_await socket->async_send(packet);
       REQUIRE_OK(sent.status);
-      REQUIRE((co_await socket->async_receive_batch()).ok());
+      // Only the final awaiter address may be registered after cancellation.
+      auto next = socket->async_receive_batch();
+      auto moved = std::move(next);
+      auto received = co_await moved;
+      REQUIRE(received.ok() && received->size() == 1);
+      REQUIRE(received->packets()[0].payload.size() == bytes.size());
       // anyOf must retire the losing native send before its borrowed payload
       // leaves this block. A send that already succeeded still reaches us.
       auto race =

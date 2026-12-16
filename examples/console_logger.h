@@ -17,20 +17,31 @@ class ConsoleLogger final : public Logger {
   void Log(LogLevel level,
            std::string_view component,
            std::string_view message) noexcept override {
-    constexpr const char* names[] = {"TRACE", "DEBUG", "INFO", "WARN", "ERROR"};
-    std::fprintf(stderr, "[%s] %.*s: %.*s\n", names[static_cast<int>(level)],
+    std::fprintf(stderr, "[%s] %.*s: %.*s\n", LevelName(level),
                  static_cast<int>(component.size()), component.data(),
                  static_cast<int>(message.size()), message.data());
   }
   void Log(LogLevel level,
            std::string_view file,
-           int,
+           int line,
            std::string_view,
            std::string_view message) noexcept override {
-    Log(level, file, message);
+    const auto separator = file.find_last_of("/\\");
+    if (separator != std::string_view::npos) {
+      file.remove_prefix(separator + 1);
+    }
+    std::fprintf(stderr, "[%s] %.*s:%d: %.*s\n", LevelName(level),
+                 static_cast<int>(file.size()), file.data(), line,
+                 static_cast<int>(message.size()), message.data());
   }
 
  private:
+  static const char* LevelName(LogLevel level) noexcept {
+    static constexpr const char* names[] = {"TRACE", "DEBUG", "INFO", "WARN",
+                                            "ERROR"};
+    return names[static_cast<int>(level)];
+  }
+
   const LogLevel minimum_;
 };
 
