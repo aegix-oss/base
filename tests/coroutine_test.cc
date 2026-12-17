@@ -193,6 +193,90 @@ void Combiners(base::CoroutineResumeMode mode) {
   REQUIRE(done && children == 2);
 }
 
+void TaskGroups(base::CoroutineResumeMode mode) {
+  base::Executor executor("", mode);
+  bool done = false;
+  executor.Run([&]() -> coro::Task<void> {
+    int result = 0;
+    co_await coro::RunTaskGroup(
+        [&, value = std::make_unique<int>(42)](coro::TaskGroup& group)
+            -> coro::Task<void> {
+          group.Spawn([&]() -> coro::Task<void> {
+            co_await executor.Yield();
+            group.Spawn([&]() -> coro::Task<void> {
+              result = *value;
+              co_return;
+            });
+          });
+          co_return;
+        });
+    REQUIRE(result == 42);
+
+    // Finishing the last probe must not bypass the confirmation wait.
+    coro::Event confirmed;
+    bool probe_done = false, received = false;
+    co_await coro::RunTaskGroup([&](auto& group) -> coro::Task<void> {
+      group.Spawn([&]() -> coro::Task<void> {
+        probe_done = true;
+        executor.Post([&] {
+          REQUIRE(probe_done && !received);
+          confirmed.trigger();
+        });
+        co_return;
+      });
+      co_await confirmed;
+      received = true;
+      group.Cancel();
+    });
+    REQUIRE(received);
+
+    bool destroyed = false, continued = false;
+    co_await coro::RunTaskGroup([&](auto& group) -> coro::Task<void> {
+      group.Spawn(LongWait, std::ref(executor), std::ref(destroyed),
+                  std::ref(continued));
+      co_await executor.Yield();
+      group.Cancel();
+    });
+    REQUIRE(destroyed && !continued);
+
+    destroyed = false;
+    struct ChildError {};
+    try {
+      co_await coro::RunTaskGroup([&](auto& group) -> coro::Task<void> {
+        group.Spawn(LongWait, std::ref(executor), std::ref(destroyed),
+                    std::ref(continued));
+        group.Spawn([&]() -> coro::Task<void> {
+          co_await executor.Yield();
+          throw ChildError{};
+        });
+        co_return;
+      });
+      REQUIRE(false);
+    } catch (const ChildError&) {
+      REQUIRE(destroyed && !continued);
+    }
+
+    destroyed = false;
+    coro::Event ready;
+    auto race = co_await coro::anyOf(
+        coro::RunTaskGroup([&](auto& group) -> coro::Task<void> {
+          group.Spawn([&]() -> coro::Task<void> {
+            OnExit guard{executor, destroyed};
+            ready.trigger();
+            co_await executor.WaitUntil(base::Timestamp::Infinite());
+            continued = true;
+          });
+          co_return;
+        }),
+        ready);
+    REQUIRE(!std::get<0>(race) && std::get<1>(race));
+    REQUIRE(destroyed && !continued);
+    done = true;
+    executor.Stop();
+  });
+  REQUIRE(done);
+}
+
 void Cancellation(base::CoroutineResumeMode mode) {
   base::Executor executor("", mode);
   executor.Start();
@@ -481,6 +565,7 @@ int main() {
     Basics(mode, true);
     Basics(mode, false);
     Combiners(mode);
+    TaskGroups(mode);
     Cancellation(mode);
     AsyncShutdown(mode);
     Exceptions(mode, true);

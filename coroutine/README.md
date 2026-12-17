@@ -139,9 +139,37 @@ cancelled or destroyed. All waits use the timer heap; nonpositive delays are
 normalized to 500 microseconds. `Yield` keeps a concrete `ScopedTask`
 and does not incur this delay.
 
-Use corral's `Task<T>`, `CORRAL_WITH_NURSERY`, `anyOf`, `allOf`, `TaskStarted`,
-`Shared`, `Event` and `Channel` directly. These objects belong to a single
-thread; do not signal or cancel them directly from a producer thread.
+## Task groups
+
+Include `base/coroutine/coroutine.h` to use `base::coro::RunTaskGroup`.
+The body and its children run on the current coroutine thread. For example,
+start a background task and cancel it when a separate event arrives.
+
+```cpp
+namespace coro = base::coro;
+
+coro::Task<void> RunUntilReady(base::Executor& executor, coro::Event& ready) {
+  co_await coro::RunTaskGroup([&](coro::TaskGroup& group) -> coro::Task<void> {
+    group.Spawn(BackgroundWork, std::ref(executor));
+    co_await ready;
+    group.Cancel();
+  });
+}
+```
+
+Returning normally from the body waits for all children. If all children
+finish first, the body still waits for `ready`. `Cancel()` requests cancellation
+of the entire group, including the body, so call it as the last step of the
+body. Parent cancellation also cancels the group. An uncaught exception
+cancels the remaining work and propagates to the caller after cleanup.
+
+The group and body callable live until the last task exits. A child can
+outlive the body's local variables. Keep borrowed data in the outer coroutine
+or capture it by value in the body callable. Never retain the group beyond
+`RunTaskGroup`. Only spawn, signal events or cancel on the owning thread.
+
+The native corral APIs, including `CORRAL_WITH_NURSERY` and `TaskStarted`,
+remain available for tasks that need a startup handshake.
 
 ## Coroutine Timer
 

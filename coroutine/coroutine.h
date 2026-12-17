@@ -4,6 +4,8 @@
 #if BASE_ENABLE_COROUTINES
 #include <corral/corral.h>
 
+#include "base/coroutine/task_group.h"
+
 namespace base {
 namespace coro {
 
